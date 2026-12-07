@@ -179,7 +179,6 @@ def render_jax_social_nav_frame(
 
 
 def save_videos(video_dir, traces, records, env_cfg, hparams, module):
-    import jax.numpy as jnp
     from scripts.eval import save_video
 
     for index, (trace, record) in enumerate(zip(traces, records)):
@@ -187,12 +186,9 @@ def save_videos(video_dir, traces, records, env_cfg, hparams, module):
         for frame_index, frame in enumerate(trace):
             state = frame["snapshot"]
             trajectory.append(state.robot_state[0, :2].copy())
-            qp_viz = None
+            qp_viz = dict(topk_ids=frame["qp_ids"])
             if hasattr(module, "build_qp_context"):
-                context = module.build_qp_context(
-                    jnp.asarray(frame["history"].reshape(1, -1)), hparams)
-                qp_viz = dict(topk_ids=np.asarray(context["qp_topk_ids"][0]),
-                              lookahead_distance=getattr(hparams, "lookahead_distance", 0.))
+                qp_viz["lookahead_distance"] = getattr(hparams, "lookahead_distance", 0.)
             status = frame["status"]
             if frame_index == len(trace)-1 and status == "running":
                 status = "timeout"

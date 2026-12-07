@@ -72,6 +72,8 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
                 params, hp, obs, noise=jnp.zeros((obs.shape[0], hp.act_dim), jnp.float32),
                 return_diagnostics=True, qp_context=context)
             ids = context["qp_topk_ids"]
+            if capture is not None:
+                ids = env.qp_scene_ids(state, hp.num_humans, ids)
         else:
             action_fn = make_action_fn(params, hp, module.policy_action_mean,
                                        module.policy_action_to_env_action)
@@ -125,8 +127,11 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
                        contact_max=zero, key=key, step=jnp.asarray(0, jnp.int32))
 
         if capture is not None:
-            ids = (module.build_qp_context(history.reshape(size, -1), hp, **(dict(robot_state=state.robot_state) if getattr(hp, "robot_state_dim", 0) else {}))["qp_topk_ids"]
-                   if use_qp else jnp.zeros((size, 0), jnp.int32))
+            ids = jnp.zeros((size, 0), jnp.int32)
+            if use_qp:
+                context_kwargs = dict(robot_state=state.robot_state) if getattr(hp, "robot_state_dim", 0) else {}
+                context = module.build_qp_context(history.reshape(size, -1), hp, **context_kwargs)
+                ids = env.qp_scene_ids(state, hp.num_humans, context["qp_topk_ids"])
             if (safety_filter is not None
                     and safety_filter.keywords.get("constraint_mode", "cbf") != "physical"):
                 obstacles = Obstacles(state.human_positions, state.human_vels,

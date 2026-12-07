@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from env.observation import planar_observation, qp_scene_ids
 from env.obstacle.obstacle import (
     advance_obstacles,
     ellipse_points_from_angles,
@@ -294,13 +295,12 @@ class JaxSocialNav:
     def observe_fn(self, env_cfg, state, hparams=None):
         """Build policy observations with the requested human slots."""
         model_humans = int(getattr(hparams, "num_humans", env_cfg.num_humans))
-        if model_humans != int(env_cfg.num_humans):
-            observation = self._fixed_slot_policy_obs_from_state(env_cfg, state, model_humans)
-        else:
-            observation = self._fixed_order_policy_obs_from_state(env_cfg, state)
+        observation = planar_observation(self.planar_state(env_cfg, state), env_cfg.robot_radius, model_humans)
         if env_cfg.robot.observation_state_dim:
             observation = jnp.concatenate([observation, state.robot_state.astype(jnp.float32)], axis=1)
         return observation
+
+    qp_scene_ids = staticmethod(qp_scene_ids)
 
     def snapshot_fn(self, state):
         return state
@@ -316,45 +316,6 @@ class JaxSocialNav:
         robot_xy = jnp.clip(state.robot_state[:, 0:2], outer_low[None, :], outer_high[None, :])
         robot_state = state.robot_state.at[:, 0:2].set(robot_xy)
         return state._replace(robot_state=robot_state)
-
-    def _fixed_slot_policy_obs_from_state(self, env_cfg, state, model_humans):
-        state = self.planar_state(env_cfg, state)
-        batch_size = state.robot_state.shape[0]
-        model_humans = int(model_humans)
-        if model_humans <= 0:
-            raise ValueError("model_humans must be > 0")
-
-        robot = jnp.concatenate(
-            [
-                state.robot_state[:, 0:2] - state.goal_pos,
-                state.robot_vel,
-                state.robot_state[:, 2:3],
-                jnp.full((batch_size, 1), env_cfg.robot_radius, dtype=state.robot_state.dtype),
-            ],
-            axis=1,
-        )
-        rel = state.robot_state[:, None, 0:2] - state.human_positions
-        blocks = jnp.concatenate(
-            [
-                rel,
-                state.human_vels,
-                state.human_radii[..., None],
-                state.human_mask[..., None],
-            ],
-            axis=-1,
-        )
-        dists = jnp.linalg.norm(rel, axis=-1)
-        sort_key = jnp.where(state.human_mask > 0.5, dists, jnp.inf)
-        selected = jnp.argsort(sort_key, axis=1)
-        selected_blocks = jnp.take_along_axis(blocks, selected[..., None], axis=1)
-        valid = jnp.take_along_axis(state.human_mask, selected, axis=1) > 0.5
-        selected_blocks = selected_blocks.at[:, :, 5].set(valid.astype(selected_blocks.dtype))
-        selected_blocks = selected_blocks[:, :model_humans, :]
-        pad_count = model_humans - int(selected_blocks.shape[1])
-        if pad_count > 0:
-            pad = jnp.zeros((batch_size, pad_count, 6), dtype=selected_blocks.dtype)
-            selected_blocks = jnp.concatenate([selected_blocks, pad], axis=1)
-        return jnp.concatenate([robot, selected_blocks.reshape((batch_size, -1))], axis=1).astype(jnp.float32)
 
     def compute_distances(self, cfg: JaxSocialNavConfig, state: JaxSocialNavState):
         dist_to_goal = jnp.linalg.norm(state.robot_state[:, 0:2] - state.goal_pos, axis=-1)
@@ -430,29 +391,6 @@ class JaxSocialNav:
     def planar_state(cfg, state):
         """Project the robot state to [x, y, yaw] for navigation and rendering."""
         return state._replace(robot_state=jax.vmap(cfg.robot.planar_pose)(state.robot_state))
-
-    def _fixed_order_policy_obs_from_state(self, cfg: JaxSocialNavConfig, state: JaxSocialNavState):
-        state = self.planar_state(cfg, state)
-        batch_size = state.robot_state.shape[0]
-        robot = jnp.concatenate(
-            [
-                state.robot_state[:, 0:2] - state.goal_pos,
-                state.robot_vel,
-                state.robot_state[:, 2:3],
-                jnp.full((batch_size, 1), cfg.robot_radius, dtype=state.robot_state.dtype),
-            ],
-            axis=1,
-        )
-        blocks = jnp.concatenate(
-            [
-                state.robot_state[:, None, 0:2] - state.human_positions,
-                state.human_vels,
-                state.human_radii[..., None],
-                state.human_mask[..., None],
-            ],
-            axis=-1,
-        )
-        return jnp.concatenate([robot, blocks.reshape((batch_size, -1))], axis=1).astype(jnp.float32)
 
     def _reset_one(self, cfg: JaxSocialNavConfig, rng):
         key_robot, key_theta, key_goal, key_humans, key_avoid_robot = jax.random.split(rng, 5)

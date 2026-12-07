@@ -14,6 +14,7 @@ from crax.envs.safe_goal import SafeGoalPoint
 from crax.mjx import collisions
 from mujoco.mjx._src.collision_driver import _COLLISION_FUNC
 
+from env.observation import planar_observation, qp_scene_ids
 from env import episode_outcomes
 from env.obstacle.obstacle import advance_obstacles, ellipse_points_from_angles, workspace_center_radii
 from env.robots import Robot, angle_normalize, make_robot
@@ -266,7 +267,8 @@ class CraxSocialNav(SafeGoalPoint):
             "advance": jax.jit(lambda state, rng: advance_obstacles(
                 cfg, state, rng, distance_norm=jnp.linalg.norm)),
             "finish": jax.jit(self._finish_crowd),
-            "observe": jax.jit(lambda state: self._fixed_order_policy_obs_from_state(cfg, state)),
+            "observe": jax.jit(lambda state, num_slots: planar_observation(
+                self._planar_state(cfg, state), cfg.robot_radius, num_slots), static_argnums=(1,)),
             "reset": jax.jit(self._reset_crowd),
         }
         self._template = _float32(jax.jit(lambda: self.pipeline_init(
@@ -301,8 +303,10 @@ class CraxSocialNav(SafeGoalPoint):
         key, crowd_key = jax.random.split(key)
         return self.from_crowd(self.kernels["reset"](crowd_key), key)
 
-    def observe(self, state):
-        return self.kernels["observe"](state.crowd)[0]
+    def observe(self, state, num_slots=None):
+        if num_slots is None:
+            num_slots = self.nav_cfg.num_humans
+        return self.kernels["observe"](state.crowd, num_slots)[0]
 
     def tracking_control(self, physics, command):
         """Native Point speed/yaw-rate tracking control."""
@@ -395,7 +399,13 @@ class CraxSocialNav(SafeGoalPoint):
                                  env_cfg.collision_penalty)
 
     def observe_fn(self, env_cfg, state, hparams=None):
-        return jax.vmap(self.observe)(state)
+        num_slots = int(getattr(hparams, "num_humans", env_cfg.num_humans))
+        return jax.vmap(self.observe, in_axes=(0, None))(state, num_slots)
+
+    @staticmethod
+    def qp_scene_ids(state, num_slots, slot_ids):
+        return jax.vmap(lambda crowd, slots: qp_scene_ids(crowd, num_slots, slots[None])[0])(
+            state.crowd, slot_ids)
 
     @staticmethod
     def snapshot_fn(state):
@@ -478,29 +488,6 @@ class CraxSocialNav(SafeGoalPoint):
     def _planar_state(self, cfg, state):
         """Project the robot state to [x, y, yaw] for navigation and rendering."""
         return state._replace(robot_state=jax.vmap(cfg.robot.planar_pose)(state.robot_state))
-
-    def _fixed_order_policy_obs_from_state(self, cfg: CraxSocialNavConfig, state: CraxNavigationState):
-        state = self._planar_state(cfg, state)
-        batch_size = state.robot_state.shape[0]
-        robot = jnp.concatenate(
-            [
-                state.robot_state[:, 0:2] - state.goal_pos,
-                state.robot_vel,
-                state.robot_state[:, 2:3],
-                jnp.full((batch_size, 1), cfg.robot_radius, dtype=state.robot_state.dtype),
-            ],
-            axis=1,
-        )
-        blocks = jnp.concatenate(
-            [
-                state.robot_state[:, None, 0:2] - state.human_positions,
-                state.human_vels,
-                state.human_radii[..., None],
-                state.human_mask[..., None],
-            ],
-            axis=-1,
-        )
-        return jnp.concatenate([robot, blocks.reshape((batch_size, -1))], axis=1).astype(jnp.float32)
 
     def _reset_one(self, cfg: CraxSocialNavConfig, rng):
         key_robot, key_theta, key_goal, key_humans, key_avoid_robot = jax.random.split(rng, 5)
