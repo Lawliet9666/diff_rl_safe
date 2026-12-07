@@ -57,6 +57,11 @@ class SingleIntegratorRobot(Robot):
     def initial_state(self, pose):
         return jnp.asarray(pose, dtype=jnp.float32)
 
+    def reward_motion(self, state, action):
+        """Yaw is fixed at zero, so forward is world x and yaw rate is zero."""
+        vx = action[..., 0]
+        return jnp.stack([vx, jnp.zeros_like(vx)], axis=-1)
+
     def policy_features(self, state, velocity, *, position_scale, velocity_scale):
         """Measured planar velocity in the model's world-aligned frame."""
         return velocity / velocity_scale

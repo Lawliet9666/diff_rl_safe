@@ -179,7 +179,7 @@ class Robot(ABC):
         return None
 
     def reward_motion(self, state, action):
-        """Return actual [forward speed, yaw rate] for navigation rewards."""
+        """Map state and a physical action to [forward speed, yaw rate] without clipping."""
         raise NotImplementedError(f"Reward motion is not implemented for {type(self).__name__}")
 
     def nominal_control(self, state, goal):

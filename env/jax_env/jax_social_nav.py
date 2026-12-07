@@ -235,19 +235,15 @@ class JaxSocialNav:
         bounded_state = self._clip_robot_to_outer_bounds(cfg, moved_state)
         dist_to_goal, min_clearance = self.compute_distances(cfg, bounded_state)
 
-        reward_motion = robot_action
-        if cfg.robot_type not in {"single_integrator", "unicycle"}:
-            reward_motion = jax.vmap(cfg.robot.reward_motion)(
-                bounded_state.robot_state, robot_action).astype(jnp.float32)
-
-        action = jnp.asarray(action, dtype=jnp.float32)
-        omega_delta = jnp.zeros_like(action[:, 1])
+        motion = jax.vmap(cfg.robot.reward_motion)
+        reward_motion = motion(bounded_state.robot_state, robot_action).astype(jnp.float32)
+        raw_omega = motion(bounded_state.robot_state, action)[:, 1].astype(jnp.float32)
+        omega_delta = jnp.zeros_like(raw_omega)
         omega_delta_penalty = jnp.zeros_like(omega_delta)
         if cfg.omega_delta_factor > 0.0:
             omega_max = cfg.robot.omega_max
-            commanded_omega = jnp.clip(action[:, 1], -omega_max, omega_max)
             omega_delta = jnp.where(
-                state.step_count <= 0, 0.0, commanded_omega - state.robot_action[:, 1]
+                state.step_count <= 0, 0.0, reward_motion[:, 1] - state.robot_action[:, 1]
             )
             omega_denom = jnp.maximum(jnp.asarray(omega_max, dtype=jnp.float32), 1.0e-6)
             omega_delta_penalty = cfg.omega_delta_factor * jnp.square(omega_delta / omega_denom)
@@ -277,9 +273,8 @@ class JaxSocialNav:
             "min_clearance": min_clearance.astype(jnp.float32),
             "goal_distance": dist_to_goal.astype(jnp.float32),
             "boundary_violation": boundary_violation.astype(jnp.float32),
-            "robot_raw_omega": (action[:, 1] if cfg.robot_type in {"single_integrator", "unicycle"}
-                                else reward_motion[:, 1]).astype(jnp.float32),
-            "robot_applied_omega": reward_motion[:, 1].astype(jnp.float32),
+            "robot_raw_omega": raw_omega,
+            "robot_applied_omega": reward_motion[:, 1],
             "robot_omega_delta": jnp.abs(omega_delta).astype(jnp.float32),
             "robot_omega_delta_penalty": omega_delta_penalty.astype(jnp.float32),
             "episode_return": completed_returns.astype(jnp.float32),
@@ -393,7 +388,7 @@ class JaxSocialNav:
         state: JaxSocialNavState,
         dist_to_goal,
         min_clearance,
-        action,
+        reward_motion,
         omega_delta_penalty,
     ):
         done, success, collision, timeout, next_step, boundary_violation = self.navigation_done(
@@ -413,8 +408,9 @@ class JaxSocialNav:
         reward = jnp.where(discomfort, (min_clearance - cfg.discomfort_dist) * cfg.discomfort_penalty_factor * cfg.dt, reward)
         reward = jnp.where(potential, potential_reward, reward)
 
-        spin = -cfg.spin_factor * jnp.square(action[:, 1] * cfg.dt)
-        back = jnp.where(action[:, 0] < 0.0, -cfg.back_factor * jnp.abs(action[:, 0]), 0.0)
+        forward_speed, yaw_rate = reward_motion[:, 0], reward_motion[:, 1]
+        spin = -cfg.spin_factor * jnp.square(yaw_rate * cfg.dt)
+        back = jnp.where(forward_speed < 0.0, -cfg.back_factor * jnp.abs(forward_speed), 0.0)
         boundary_penalty = cfg.boundary_penalty_factor * boundary_violation
         reward = (
             reward

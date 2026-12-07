@@ -73,6 +73,10 @@ class UnicycleRobot(Robot):
     def initial_state(self, pose):
         return jnp.asarray(pose, dtype=jnp.float32)
 
+    def reward_motion(self, state, action):
+        """Unicycle commands already contain forward speed and yaw rate."""
+        return action
+
     def policy_features(self, state, velocity, *, position_scale, velocity_scale):
         """Measured planar velocity in the robot's yaw-aligned frame."""
         c, s = jnp.cos(state[2]), jnp.sin(state[2])
