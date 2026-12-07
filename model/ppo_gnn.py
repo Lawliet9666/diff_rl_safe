@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 
-from model.actor_critic import normalize_robot_type
 
 from model import actor_critic
 from model.gnn_encoder import (
@@ -47,16 +46,11 @@ def hparams_from_config(model_cfg, critic_cfg, act_dim=2, *, robot=None):
     obs_frame_dim = int(model_cfg.obs_frame_dim)
     if history_len <= 0:
         raise ValueError("ppo_gnn requires history_len > 0")
-    robot_type = str(model_cfg.robot_type)
-    extended = robot_type in {"double_integrator", "humanoid", "quadrotor"}
-    if not extended:
-        normalize_robot_type(robot_type)
     if robot is None or int(act_dim) != robot.control_dim:
         raise ValueError("PPO-GNN requires its configured Robot and matching action dimension")
     num_humans = int(model_cfg.num_humans)
-    robot_state_dim = robot.state_dim if extended else 0
-    if num_humans <= 0 or obs_frame_dim != 6 + 6*num_humans + robot_state_dim:
-        raise ValueError("Observation transport must contain navigation, explicit human slots, and full robot state")
+    if num_humans <= 0 or obs_frame_dim != robot.observation_frame_dim(num_humans):
+        raise ValueError("Observation dimensions do not match the robot and human slots")
     if int(model_cfg.obs_dim) != history_len * obs_frame_dim:
         raise ValueError("ppo_gnn requires obs_dim = history_len * obs_frame_dim")
     if min(int(cfg_get(actor_cfg, name, default)) for name, default in (
@@ -67,9 +61,9 @@ def hparams_from_config(model_cfg, critic_cfg, act_dim=2, *, robot=None):
         raise ValueError("ppo_gnn position_scale and velocity_scale must be > 0")
     return PPOGNNHParams(
         act_dim=int(act_dim),
-        robot_type=robot_type,
+        robot_type=robot.robot_type,
         robot=robot,
-        robot_state_dim=robot_state_dim,
+        robot_state_dim=robot.state_dim if robot.cbf_order > 1 else 0,
         actor_act=str(cfg_get(actor_cfg, "act", "relu")),
         critic_act=str(cfg_get(critic_cfg, "act", "relu")),
         history_len=history_len,

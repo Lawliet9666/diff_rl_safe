@@ -1,14 +1,14 @@
 """Common reset/step/observe environment interface."""
 
 
-def make_env(config):
+def make_env(config, *, robot=None):
     backend = config.env.get("backend", "jax")
     if backend == "jax":
         from env.jax_env.jax_social_nav import JaxSocialNav
         return JaxSocialNav()
     if backend == "crax_mjx":
         from env.crax_env.crax_social_nav import CraxSocialNav
-        return CraxSocialNav(config)
+        return CraxSocialNav(config, robot=robot)
     raise ValueError(f"Unsupported environment backend {backend!r}; use jax or crax_mjx")
 
 

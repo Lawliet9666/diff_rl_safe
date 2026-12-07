@@ -89,7 +89,7 @@ def _prepare_controller(config):
     from env import make_env
 
     robot, solver, controller = make_controller(config)
-    env = make_env(config)
+    env = make_env(config, robot=robot)
     cfg = env.config_from_omegaconf(config, robot=robot)._replace(
         state_tolerance=solver.feasibility_tolerance)
     return dict(robot=robot, solver=solver, controller=controller, env=env, cfg=cfg,
@@ -446,10 +446,9 @@ class Evaluator:
         params = load_jax_checkpoint(checkpoint)["params"]
         module = get_model_module(self.config.model)
         robot = prepare_robot_policy(self.config)
-        env = make_env(self.config)
+        env = make_env(self.config, robot=robot)
         env_cfg = env.config_from_omegaconf(self.config, robot=robot)
-        robot_kwargs = (dict(robot=robot) if self.config.model.type in
-                        {"barriernet_gnn", "barriernet_mlp", "ppo_mlp", "ppo_gnn"} else {})
+        robot_kwargs = dict(robot=robot)
         if self.config.model.type in {"barriernet_gnn", "barriernet_mlp"}:
             robot_kwargs["control_dt"] = env_cfg.dt
         hparams = module.hparams_from_config(self.config.model, self.config.model.critic,

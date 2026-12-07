@@ -166,9 +166,9 @@ class CraxSocialNav(SafeGoalPoint):
         avoid_robot_ratio = float(get(social_force, "avoid_robot_ratio", 1.0))
         if avoid_robot_ratio < 0.0 or avoid_robot_ratio > 1.0:
             raise ValueError("env.social_force.avoid_robot_ratio must satisfy 0 <= ratio <= 1")
-        robot_type = str(robot_cfg.type).strip().lower()
         if robot is None:
             robot = make_robot(config)
+        robot_type = robot.robot_type
         progress_speed_scale = float(reward.progress_speed_scale)
         if not np.isfinite(progress_speed_scale) or progress_speed_scale <= 0:
             raise ValueError("env.reward.progress_speed_scale must be finite and positive")
@@ -226,11 +226,13 @@ class CraxSocialNav(SafeGoalPoint):
             boundary_buffer=float(reward.boundary_buffer),
         )
 
-    def __init__(self, config):
-        if config.robot.type != "unicycle":
+    def __init__(self, config, *, robot=None):
+        if robot is None:
+            robot = make_robot(config)
+        if robot.robot_type != "unicycle":
             raise ValueError("crax_social_nav requires robot.type=unicycle")
         configure_mjx_float32()
-        self.nav_cfg = cfg = self.config_from_omegaconf(config)
+        self.nav_cfg = cfg = self.config_from_omegaconf(config, robot=robot)
         if cfg.omega_delta_factor:
             raise ValueError("Point requires omega_delta_factor=0")
         self.physics_dt = float(config.env.simulation.physics_dt)

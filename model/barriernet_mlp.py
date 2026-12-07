@@ -17,7 +17,6 @@ import math
 import jax
 import jax.numpy as jnp
 
-from model.actor_critic import normalize_robot_type
 from model import actor_critic
 from model import cbf_qp
 from model.actor_critic import (
@@ -89,21 +88,14 @@ def hparams_from_config(model_cfg, critic_cfg, act_dim=2, *, robot=None, control
         raise ValueError(
             "barriernet_mlp requires obs_dim = history_len * obs_frame_dim"
         )
-    robot_type = str(model_cfg.robot_type)
-    extended = robot_type in {"double_integrator", "humanoid", "quadrotor"}
-    if not extended:
-        normalize_robot_type(robot_type)
-    if extended and robot_type == "humanoid" and robot is not None and robot.barrier not in {"distance", "clearance"}:
-        raise ValueError("Humanoid RL requires the distance or clearance HOCBF")
-    if extended and float(actor_cfg.qp_slack_weight) <= 0:
-        raise ValueError("High-order BarrierNet requires a positive obstacle slack weight")
     if robot is None or int(act_dim) != robot.control_dim:
         raise ValueError("BarrierNet-MLP requires its configured Robot and matching action dimension")
-    if not extended and int(act_dim) != 2:
-        raise ValueError("Planar velocity-controlled BarrierNet requires act_dim=2")
-    robot_state_dim = robot.state_dim if extended else 0
-    if obs_frame_dim != 6 + 6*int(model_cfg.num_humans) + robot_state_dim:
-        raise ValueError("Observation frame must contain navigation, explicit human slots, and full robot state")
+    if robot.robot_type == "humanoid" and robot.barrier not in {"distance", "clearance"}:
+        raise ValueError("Humanoid RL requires the distance or clearance HOCBF")
+    if robot.cbf_order > 1 and float(actor_cfg.qp_slack_weight) <= 0:
+        raise ValueError("High-order BarrierNet requires a positive obstacle slack weight")
+    if obs_frame_dim != robot.observation_frame_dim(int(model_cfg.num_humans)):
+        raise ValueError("Observation dimensions do not match the robot and human slots")
 
     num_humans = int(model_cfg.num_humans)
     qp_obs_top_k = min(
@@ -147,11 +139,11 @@ def hparams_from_config(model_cfg, critic_cfg, act_dim=2, *, robot=None, control
 
     return BarrierNetMLPHParams(
         act_dim=int(act_dim),
-        robot_type=robot_type,
+        robot_type=robot.robot_type,
         robot=robot,
-        robot_state_dim=robot_state_dim,
+        robot_state_dim=robot.state_dim if robot.cbf_order > 1 else 0,
         control_dt=float(control_dt),
-        cbf_order=(3 if robot_type == "quadrotor" else 2) if extended else 1,
+        cbf_order=robot.cbf_order,
         actor_act=str(cfg_get(actor_cfg, "act", "relu")),
         critic_act=str(cfg_get(critic_cfg, "act", "relu")),
         margin_base=margin_base,

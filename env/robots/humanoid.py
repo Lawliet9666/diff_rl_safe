@@ -50,7 +50,9 @@ class HumanoidRobot(Robot):
     al_max: float
     omega_max: float
     v_max: float
+    robot_type: ClassVar[str] = "humanoid"
     state_dim: ClassVar[int] = 5
+    observation_state_dim: ClassVar[int] = state_dim
     control_dim: ClassVar[int] = 3
     policy_feature_dim: ClassVar[int] = 2
 
@@ -106,6 +108,10 @@ class HumanoidRobot(Robot):
                 or not all(math.isfinite(v) and v > 0 for v in values)
                 or not math.isfinite(self.margin) or self.margin < 0):
             raise ValueError("invalid humanoid barrier, gains or controller limits")
+
+    @property
+    def cbf_order(self):
+        return len(self.cbf.kappa)
 
     def rotation(self, state):
         c, s = jnp.cos(state[2]), jnp.sin(state[2])

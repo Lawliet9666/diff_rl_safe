@@ -15,6 +15,7 @@ from .base import (Robot, RobotStep, angle_normalize, check_obstacle_shapes,
 class UnicycleRobot(Robot):
     v_max: float
     omega_max: float
+    robot_type: ClassVar[str] = "unicycle"
     state_dim: ClassVar[int] = 3
     control_dim: ClassVar[int] = 2
     policy_feature_dim: ClassVar[int] = 2

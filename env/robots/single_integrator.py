@@ -18,6 +18,7 @@ class SingleIntegratorRobot(Robot):
     position_gain: float
     kappa: tuple
     weights: tuple
+    robot_type: ClassVar[str] = "single_integrator"
     state_dim: ClassVar[int] = 3
     control_dim: ClassVar[int] = 2
     policy_feature_dim: ClassVar[int] = 2

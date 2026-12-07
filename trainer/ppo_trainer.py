@@ -99,9 +99,10 @@ class PPOTrainer:
             shutil.rmtree(self.save_dir)
         self.save_dir.mkdir(parents=True, exist_ok=True)
 
-        OmegaConf.save(config=self.config, f=str(self.save_dir / "config.yaml"), resolve=True)
-        entity_value = str(getattr(self.config, "wandb_entity", "")).strip()
         wandb_config = to_dict(self.config, "config")
+        wandb_config["env"]["act_dim"] = self.robot.control_dim
+        OmegaConf.save(config=wandb_config, f=str(self.save_dir / "config.yaml"))
+        entity_value = str(getattr(self.config, "wandb_entity", "")).strip()
         wandb_config["runtime_jax_backend"] = self.jax_backend
         run = wandb.init(
             project=str(self.config.wandb_project),
@@ -143,23 +144,20 @@ class PPOTrainer:
 
     def setup_env(self):
         robot = prepare_robot_policy(self.config)
-        self.env = make_env(self.config)
+        self.env = make_env(self.config, robot=robot)
         self.jax_env_cfg = self.env.config_from_omegaconf(self.config, robot=robot)
         self.robot = robot
-        self.env_act_dim = robot.control_dim
         self.action_low, self.action_high = (np.asarray(x, np.float32) for x in robot.input_bounds())
         self.obs_dim = int(self.config.model.obs_dim)
         self.history_len = int(self.config.model.history_len)
         self.obs_frame_dim = int(self.config.model.obs_frame_dim)
-        extra = robot.state_dim if self.config.robot.type in {"double_integrator", "humanoid", "quadrotor"} else 0
-        expected_frame_dim = 6 + int(self.config.env.humans.num_humans)*6 + extra
-        if self.obs_frame_dim != expected_frame_dim or self.obs_dim != self.history_len*self.obs_frame_dim:
-            raise ValueError("Policy observation dimensions do not match the configured environment and Robot")
-        self.robot_model_kwargs = (dict(robot=robot) if self.config.model.type in
-                                   {"barriernet_gnn", "barriernet_mlp", "ppo_mlp", "ppo_gnn"} else {})
+        self.robot_model_kwargs = dict(robot=robot)
         if self.config.model.type in {"barriernet_gnn", "barriernet_mlp"}:
             self.robot_model_kwargs["control_dt"] = self.jax_env_cfg.dt
         self.safety_filter = make_safety_filter(self.config, self.jax_env_cfg)
+
+    def _observe_policy(self, env_cfg, state):
+        return self.env.observe_fn(env_cfg, state, self.jax_hparams)
 
     def setup_rollout_collector(self):
         reward_cfg = self.config.robot.reward.cbf_rl
@@ -168,7 +166,7 @@ class PPOTrainer:
             self.model_module,
             step_fn=self.env.step_fn,
             reset_fn=self.env.reset_fn,
-            observe_fn=self.env.observe_fn,
+            observe_fn=self._observe_policy,
             timeout_aware=self.timeout_bootstrap,
             safety_filter=self.safety_filter,
             reward_loss_fn=reward_loss_fn,
@@ -183,12 +181,10 @@ class PPOTrainer:
         device_suffix = format_jax_device_runtime_info(self.jax_device_info)
         devices = ", ".join(str(device) for device in jax.devices())
         print(f"JAX backend: {self.jax_backend}; devices: {devices}{device_suffix}", flush=True)
-        self.policy_action_dim = self.env_act_dim
-
         self.jax_hparams = self.model_module.hparams_from_config(
             self.config.model,
             self.config.model.critic,
-            act_dim=self.policy_action_dim,
+            act_dim=self.robot.control_dim,
             **self.robot_model_kwargs,
         )
         rng = jax.random.PRNGKey(int(self.config.seed))
@@ -197,7 +193,7 @@ class PPOTrainer:
             init_key,
             self.config.model,
             self.config.model.critic,
-            act_dim=self.policy_action_dim,
+            act_dim=self.robot.control_dim,
             action_low=self.action_low,
             action_high=self.action_high,
             use_init_weights=bool(getattr(self.config.trainer, "use_init_weights", True)),
@@ -659,7 +655,7 @@ class PPOTrainer:
     def _reset_training_env(self):
         reset_key = self._next_rng_key()
         state = self.env.reset_fn(self.jax_env_cfg, reset_key, self.num_envs)
-        frame = self.env.observe_fn(self.jax_env_cfg, state)
+        frame = self._observe_policy(self.jax_env_cfg, state)
         history = jnp.repeat(frame[:, None, :], self.history_len, axis=1)
         return state, history, jnp.zeros((self.num_envs,), dtype=jnp.float32)
 

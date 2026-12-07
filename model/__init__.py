@@ -38,19 +38,17 @@ def prepare_robot_policy(config):
     """Resolve Robot-derived policy dimensions and validate model support."""
     from omegaconf import open_dict
     from env.robots import make_robot
-    robot_type = str(config.robot.type)
-    extended = robot_type in {"double_integrator", "humanoid", "quadrotor"}
-    if extended:
+    robot = make_robot(config)
+    if robot.robot_type not in {"single_integrator", "unicycle"}:
         if config.model.type not in {"barriernet_gnn", "barriernet_mlp", "ppo_mlp", "ppo_gnn"}:
             raise ValueError("New RL robots require BarrierNet or PPO GNN/MLP")
         if config.env.get("backend", "jax") != "jax":
             raise ValueError("New RL robots currently require the JAX environment")
-        if (robot_type == "humanoid" and config.model.type not in {"ppo_mlp", "ppo_gnn"}
-                and config.controller.humanoid.barrier not in {"distance", "clearance"}):
+        if (robot.robot_type == "humanoid" and config.model.type not in {"ppo_mlp", "ppo_gnn"}
+                and robot.barrier not in {"distance", "clearance"}):
             raise ValueError("Humanoid RL currently requires the distance or clearance HOCBF")
-    robot = make_robot(config)
     with open_dict(config):
-        config.env.act_dim = robot.control_dim
-        if extended:
-            config.model.obs_frame_dim = 6 + 6*int(config.model.num_humans) + robot.state_dim
+        model = config.model
+        model.obs_frame_dim = robot.observation_frame_dim(int(model.num_humans))
+        model.obs_dim = int(model.history_len) * model.obs_frame_dim
     return robot

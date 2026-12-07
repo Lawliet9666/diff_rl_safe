@@ -37,7 +37,9 @@ class QuadrotorRobot(Robot):
     omega_max: float
     thrust_rate_max: float
     v_max: float
+    robot_type: ClassVar[str] = "quadrotor"
     state_dim: ClassVar[int] = 16
+    observation_state_dim: ClassVar[int] = state_dim
     control_dim: ClassVar[int] = 4
     policy_feature_dim: ClassVar[int] = 14
 

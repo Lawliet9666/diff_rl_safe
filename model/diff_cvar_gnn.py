@@ -61,7 +61,7 @@ class DiffCVaRGNNHParams:
     qp_obs_top_k: int
 
 
-def hparams_from_config(model_cfg, critic_cfg, act_dim=2):
+def hparams_from_config(model_cfg, critic_cfg, act_dim=2, *, robot):
     actor_cfg = model_cfg.actor
     require_config_value(model_cfg, "type", "diff_cvar_gnn", "model")
     require_config_value(actor_cfg, "graph_coordinate_frame", "robot_body", "model.actor")
@@ -89,7 +89,7 @@ def hparams_from_config(model_cfg, critic_cfg, act_dim=2):
         raise ValueError("model.actor.margin_extra_max must be >= 0")
     return DiffCVaRGNNHParams(
         act_dim=int(act_dim),
-        robot_type=normalize_robot_type(cfg_get(model_cfg, "robot_type", "unicycle")),
+        robot_type=normalize_robot_type(robot.robot_type),
         actor_act=str(cfg_get(actor_cfg, "act", "relu")),
         critic_act=str(cfg_get(critic_cfg, "act", "relu")),
         margin_base=margin_base,
@@ -129,9 +129,10 @@ def init_params_from_config(
     action_low,
     action_high,
     use_init_weights=True,
+    *, robot,
 ):
     actor_cfg = model_cfg.actor
-    hparams = hparams_from_config(model_cfg, critic_cfg, act_dim=act_dim)
+    hparams = hparams_from_config(model_cfg, critic_cfg, act_dim=act_dim, robot=robot)
     hidden_dim = int(cfg_get(actor_cfg, "hidden_dim", 256))
     control_hidden_dim = int(cfg_get(actor_cfg, "control_hidden_dim", hidden_dim))
     scalar_hidden_dim = int(cfg_get(actor_cfg, "scalar_hidden_dim", hidden_dim))

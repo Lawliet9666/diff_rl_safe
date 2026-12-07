@@ -23,6 +23,7 @@ class DoubleIntegratorRobot(Robot):
     kappa: tuple  # HOCBF rates [kappa_1, kappa_2].
     kappa_speed: float  # First-order total-speed CBF rate.
     weights: tuple
+    robot_type: ClassVar[str] = "double_integrator"
     state_dim: ClassVar[int] = 4
     control_dim: ClassVar[int] = 2
     policy_feature_dim: ClassVar[int] = 2
@@ -85,7 +86,7 @@ class DoubleIntegratorRobot(Robot):
 
     def policy_features(self, state, velocity, *, position_scale, velocity_scale):
         """World-frame velocity; this model has no heading."""
-        return state[2:4] / velocity_scale
+        return velocity / velocity_scale
 
     def input_bounds(self):
         limits = jnp.full(2, self.a_max)

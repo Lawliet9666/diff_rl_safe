@@ -133,9 +133,9 @@ class JaxSocialNav:
         avoid_robot_ratio = float(get(social_force, "avoid_robot_ratio", 1.0))
         if avoid_robot_ratio < 0.0 or avoid_robot_ratio > 1.0:
             raise ValueError("env.social_force.avoid_robot_ratio must satisfy 0 <= ratio <= 1")
-        robot_type = str(robot_cfg.type).strip().lower()
         if robot is None:
             robot = make_robot(config)
+        robot_type = robot.robot_type
         progress_speed_scale = float(reward.progress_speed_scale)
         if not np.isfinite(progress_speed_scale) or progress_speed_scale <= 0:
             raise ValueError("env.reward.progress_speed_scale must be finite and positive")
@@ -298,7 +298,7 @@ class JaxSocialNav:
             observation = self._fixed_slot_policy_obs_from_state(env_cfg, state, model_humans)
         else:
             observation = self._fixed_order_policy_obs_from_state(env_cfg, state)
-        if env_cfg.robot_type in {"double_integrator", "humanoid", "quadrotor"}:
+        if env_cfg.robot.observation_state_dim:
             observation = jnp.concatenate([observation, state.robot_state.astype(jnp.float32)], axis=1)
         return observation
 

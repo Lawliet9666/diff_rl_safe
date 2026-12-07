@@ -118,9 +118,20 @@ def _control_parameters(section, names, label, *, selected_cbf=None):
 
 
 class Robot(ABC):
+    robot_type: str
     state_dim: int
     control_dim: int
     policy_feature_dim: int
+    # Number of native state coordinates carried alongside the navigation frame.
+    observation_state_dim = 0
+
+    @property
+    def cbf_order(self):
+        """Order of the configured obstacle barrier, one gain per derivative."""
+        return len(self.kappa)
+
+    def observation_frame_dim(self, num_humans):
+        return 6 + 6 * num_humans + self.observation_state_dim
 
     @abstractmethod
     def dynamics(self, state, action):
