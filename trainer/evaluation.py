@@ -6,22 +6,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from model import make_action_fn
+from env import episode_outcomes
 from env.robots.base import Obstacles
 from controller.cbf_qp import _nearest_obstacle_ids
 
 
 DEFAULT_EVAL_SEEDS = tuple(range(100, 1001, 100))
-
-
-def episode_outcomes(done, success, collision, qp_failure=None):
-    """Mutually exclusive terminal reasons; rejected QPs are not timeouts."""
-    ended = jnp.asarray(done) > 0.5
-    failed = ended & (jnp.zeros_like(ended) if qp_failure is None else jnp.asarray(qp_failure) > .5)
-    collision = ended & (jnp.asarray(collision) > 0.5) & ~failed
-    success = ended & (jnp.asarray(success) > 0.5) & ~collision
-    success &= ~failed
-    timeout = ended & ~(success | collision | failed)
-    return success, collision, timeout, failed
 
 
 def eval_seed_values(episodes, seeds=None):

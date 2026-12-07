@@ -12,6 +12,18 @@ def make_env(config):
     raise ValueError(f"Unsupported environment backend {backend!r}; use jax or crax_mjx")
 
 
+def episode_outcomes(done, success, collision, qp_failure=None):
+    """Classify ended episodes in priority order: QP failure, collision, goal, timeout."""
+    import jax.numpy as jnp
+
+    ended = jnp.asarray(done) > 0.5
+    failed = jnp.zeros_like(ended) if qp_failure is None else ended & (jnp.asarray(qp_failure) > 0.5)
+    collision = ended & ~failed & (jnp.asarray(collision) > 0.5)
+    success = ended & ~failed & ~collision & (jnp.asarray(success) > 0.5)
+    timeout = ended & ~(failed | collision | success)
+    return success, collision, timeout, failed
+
+
 def finish_qp_failure(state, proposed, reward, done, metrics, failed, collision_penalty):
     """Discard failed rows' proposed transition; no placeholder action is committed."""
     import jax

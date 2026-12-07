@@ -16,7 +16,7 @@ from env.obstacle.obstacle import (
     workspace_center_radii,
 )
 from env.robots import Robot, angle_normalize, make_robot
-from env import finish_qp_failure
+from env import episode_outcomes, finish_qp_failure
 
 
 class JaxSocialNavConfig(NamedTuple):
@@ -287,8 +287,11 @@ class JaxSocialNav:
         }
         if qp_failure is not None:
             # Failed solves end at the current state, before advancing the robot/crowd.
+            current_goal_distance, current_clearance = self.compute_distances(cfg, state)
+            metrics["goal_distance"] = jnp.where(
+                qp_failure, current_goal_distance.astype(jnp.float32), metrics["goal_distance"])
             metrics["min_clearance"] = jnp.where(
-                qp_failure, self.compute_distances(cfg, state)[1].astype(jnp.float32), metrics["min_clearance"])
+                qp_failure, current_clearance.astype(jnp.float32), metrics["min_clearance"])
         return finish_qp_failure(state, next_state, reward.astype(jnp.float32),
                                  done.astype(jnp.float32), metrics, qp_failure,
                                  cfg.collision_penalty)
@@ -379,9 +382,9 @@ class JaxSocialNav:
                         dist_to_goal, min_clearance):
         next_step = state.step_count + 1
         collision = min_clearance < 0.0
-        success = dist_to_goal < cfg.goal_tolerance
-        timeout = (next_step >= cfg.max_steps) & ~(collision | success)
-        done = collision | success | timeout
+        reached_goal = dist_to_goal < cfg.goal_tolerance
+        done = collision | reached_goal | (next_step >= cfg.max_steps)
+        success, collision, timeout, _ = episode_outcomes(done, reached_goal, collision)
         return (done, success, collision, timeout, next_step,
                 self.robot_boundary_violation(cfg, state))
 

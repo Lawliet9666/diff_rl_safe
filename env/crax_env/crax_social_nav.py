@@ -14,6 +14,7 @@ from crax.envs.safe_goal import SafeGoalPoint
 from crax.mjx import collisions
 from mujoco.mjx._src.collision_driver import _COLLISION_FUNC
 
+from env import episode_outcomes
 from env.obstacle.obstacle import advance_obstacles, ellipse_points_from_angles, workspace_center_radii
 from env.robots import Robot, angle_normalize, make_robot
 
@@ -424,9 +425,9 @@ class CraxSocialNav(SafeGoalPoint):
                         dist_to_goal, min_clearance):
         next_step = state.step_count + 1
         collision = min_clearance < 0.0
-        success = dist_to_goal < cfg.goal_tolerance
-        timeout = (next_step >= cfg.max_steps) & ~(collision | success)
-        done = collision | success | timeout
+        reached_goal = dist_to_goal < cfg.goal_tolerance
+        done = collision | reached_goal | (next_step >= cfg.max_steps)
+        success, collision, timeout, _ = episode_outcomes(done, reached_goal, collision)
         return (done, success, collision, timeout, next_step,
                 self.robot_boundary_violation(cfg, state))
 
