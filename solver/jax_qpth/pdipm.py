@@ -115,8 +115,8 @@ def get_step(v, dv, safe_step=False):
     # Keep the keyword compatible; zero directions never restrict positivity.
     del safe_step
     a = -v / dv
-    global_max = jnp.max(a)
-    step_cap = jnp.where(global_max > 1.0, global_max, 1.0)
+    row_max = jnp.max(a, axis=1, keepdims=True)
+    step_cap = jnp.where(row_max > 1.0, row_max, 1.0)
     # Zero directions impose no positivity restriction.
     nondecreasing = dv >= 0.0
     a = jnp.where(nondecreasing, step_cap, a)
@@ -178,8 +178,8 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
         z0,
         y0,
         jnp.full((n_batch,), jnp.inf, dtype=dtype),
-        jnp.asarray(0, dtype=jnp.int32),
-        jnp.asarray(True),
+        jnp.zeros(n_batch, dtype=jnp.int32),
+        jnp.ones(n_batch, dtype=bool),
     )
 
     def iteration(carry):
@@ -202,8 +202,7 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
         S_LU = factor_kkt(kkt_factors, d, neq)
 
         improved = active & (resids < best_resids)
-        any_improved = jnp.sum(improved) > 0
-        next_n_not_improved = jnp.where(any_improved, 0, n_not_improved + 1)
+        next_n_not_improved = jnp.where(improved, 0, n_not_improved + active)
 
         next_best_resids = jnp.where(improved, resids, best_resids)
         next_best_x = jnp.where(improved[:, None], x, best_x)
@@ -212,9 +211,9 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
         next_best_y = jnp.where(improved[:, None], y, best_y)
 
         reached_not_improved = next_n_not_improved == notImprovedLim
-        reached_eps = jnp.max(next_best_resids) < eps
-        reached_mu = jnp.min(mu) > 1e32
-        should_step = active & ~(reached_not_improved | reached_eps | reached_mu)
+        reached_eps = next_best_resids < eps
+        reached_mu = mu > 1e32
+        should_step = active & jnp.isfinite(resids) & ~(reached_not_improved | reached_eps | reached_mu)
 
         dx_aff, ds_aff, dz_aff, dy_aff = solve_kkt_factored(kkt_factors, d, G, A, S_LU, rx, z, rz, ry)
         alpha_aff = jnp.minimum(
@@ -255,7 +254,7 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
         # A corrector need not be a descent direction. If its full step fails,
         # use the centering Newton direction (target gap = 0.1 * current gap).
         # Its linearized primal/dual residuals and complementarity all decrease.
-        use_newton = ~acceptable_step(alpha)
+        use_newton = should_step & ~acceptable_step(alpha)
 
         def centering_direction(_):
             return solve_kkt_factored(
@@ -264,7 +263,7 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
             )
 
         newton = jax.lax.cond(
-            should_step & jnp.any(use_newton), centering_direction,
+            jnp.any(use_newton), centering_direction,
             lambda _: (dx, ds, dz, dy), None,
         )
         dx, ds, dz, dy = (
@@ -277,18 +276,17 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
 
         def backtrack(state):
             count, step, accepted = state
-            step = jnp.where(accepted[:, None], step, 0.5 * step)
+            retry = should_step & ~accepted
+            step = jnp.where(retry[:, None], 0.5 * step, step)
             return count + 1, step, acceptable_step(step)
 
         _, alpha, accepted = jax.lax.while_loop(
-            lambda state: should_step & (state[0] < 30) & jnp.any(~state[2]),
+            lambda state: (state[0] < 30) & jnp.any(should_step & ~state[2]),
             backtrack,
             (jnp.asarray(0), alpha, acceptable_step(alpha)),
         )
-        # An unsuccessful line search stops the solve; callers still validate
-        # the best iterate against the original, unchanged KKT tolerance.
-        should_step = should_step & jnp.all(accepted)
-        row_step = should_step & (resids >= eps)
+        # A failed line search freezes only its own QP at its best iterate.
+        row_step = should_step & accepted
         x_candidate = x + alpha * dx
         s_candidate = s + alpha * ds
         z_candidate = z + alpha * dz
@@ -300,13 +298,13 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
             jnp.where(row_step[:, None], s_candidate, s),
             jnp.where(row_step[:, None], z_candidate, z),
             jnp.where(row_step[:, None], y_candidate, y),
-            jnp.where(active, next_best_x, best_x),
-            jnp.where(active, next_best_s, best_s),
-            jnp.where(active, next_best_z, best_z),
-            jnp.where(active, next_best_y, best_y),
-            jnp.where(active, next_best_resids, best_resids),
-            jnp.where(active, next_n_not_improved, n_not_improved),
-            should_step,
+            next_best_x,
+            next_best_s,
+            next_best_z,
+            next_best_y,
+            next_best_resids,
+            next_n_not_improved,
+            row_step,
         )
 
     (
@@ -323,7 +321,7 @@ def forward(Q, p, G, h, A, b, eps=1e-12, verbose=0, notImprovedLim=3, maxIter=20
         _n_not_improved,
         _active,
     ) = jax.lax.while_loop(
-        lambda carry: (carry[0] < maxIter) & carry[-1], iteration, initial_carry
+        lambda carry: (carry[0] < maxIter) & jnp.any(carry[-1]), iteration, initial_carry
     )
 
     if verbose >= 0:
