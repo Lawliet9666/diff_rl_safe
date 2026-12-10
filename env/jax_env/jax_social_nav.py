@@ -1,4 +1,4 @@
-"""JAX SocialNav dynamics for fixed-shape training rollouts."""
+"""JAX SocialNav task for fixed-shape training rollouts; the environment name selects the robot step."""
 
 from __future__ import annotations
 
@@ -17,7 +17,37 @@ from env.obstacle.obstacle import (
     workspace_center_radii,
 )
 from env.robots import Robot, angle_normalize, make_robot
-from env import episode_outcomes, finish_qp_failure
+from env import MUJOCO_SCENARIO, env_backend, episode_outcomes, finish_qp_failure
+
+
+def analytic_robot_step(cfg, x, u):
+    """Advance one robot through one control step with its analytic model.
+
+    Every robot step shares this contract: hold action u for cfg.dt and return
+    (next state, world velocity x/y, applied action, physical state limit violated).
+    """
+    u = jnp.asarray(u, dtype=x.dtype)
+    if cfg.integration_steps == 1:
+        result = cfg.robot.step(x, u, cfg.dt)
+        valid = cfg.robot.check_state_limits(result.state, cfg.state_tolerance)
+        return result.state, result.velocity[:2], result.action, ~valid
+    def substep(x, _):
+        result = cfg.robot.step(x, u, cfg.integration_dt)
+        valid = cfg.robot.check_state_limits(result.state, cfg.state_tolerance)
+        return result.state, (result.velocity[:2], result.action, valid)
+    x, (velocity, applied, valid) = jax.lax.scan(
+        substep, x, None, length=cfg.integration_steps)
+    return x, velocity[-1], applied[-1], ~jnp.all(valid)
+
+
+def make_robot_step(backend, robot, dt, integration_steps):
+    """Return the robot step: analytic model ("jax") or MuJoCo MJX ("mjx", env=mujoco_social_nav)."""
+    if backend == "jax":
+        return analytic_robot_step
+    if backend == "mjx":
+        from env.mjx_env import make_mjx_robot_step
+        return make_mjx_robot_step(robot, dt / integration_steps, integration_steps)
+    raise ValueError(f"unsupported robot step {backend!r} for the JAX SocialNav task; use jax or mjx")
 
 
 class JaxSocialNavConfig(NamedTuple):
@@ -66,6 +96,7 @@ class JaxSocialNavConfig(NamedTuple):
     boundary_buffer: float
     integration_steps: int
     state_tolerance: float
+    robot_step: object = analytic_robot_step
 
     @property
     def integration_dt(self):
@@ -92,7 +123,7 @@ class JaxSocialNavState(NamedTuple):
 
 
 class JaxSocialNav:
-    """Analytic robot dynamics with shared crowd navigation and rewards."""
+    """Crowd navigation and rewards shared by the analytic and MuJoCo MJX robot steps."""
 
     @classmethod
     def config_from_omegaconf(cls, config, *, robot=None) -> JaxSocialNavConfig:
@@ -107,7 +138,7 @@ class JaxSocialNav:
         env_cfg = config.env
         robot_cfg = config.robot
         scenario = str(get(env_cfg, "scenario"))
-        supported_scenarios = {"crowd_dyn_var_num_env", "real_world_env"}
+        supported_scenarios = {"crowd_dyn_var_num_env", "real_world_env", MUJOCO_SCENARIO}
         if scenario not in supported_scenarios:
             raise ValueError(
                 f"unsupported env.scenario={scenario!r}; expected one of {tuple(sorted(supported_scenarios))}"
@@ -154,9 +185,18 @@ class JaxSocialNav:
             raise ValueError("robot.max_integration_dt must be positive")
         if not math.isfinite(state_tolerance) or state_tolerance <= 0:
             raise ValueError("env.state_tolerance must be positive")
+        backend = env_backend(config)
+        physics_dt = get(get(env_cfg, "simulation", None) or {}, "physics_dt", None)
+        if backend == "mjx" and physics_dt is not None:
+            # MuJoCo timestep bound; the default keeps the analytic model's substeps.
+            max_dt = float(physics_dt)
+            if not math.isfinite(max_dt) or max_dt <= 0:
+                raise ValueError("env.simulation.physics_dt must be null or positive")
+        integration_steps = max(1, math.ceil(dt/max_dt))
         return JaxSocialNavConfig(
             dt=dt,
-            integration_steps=max(1, math.ceil(dt/max_dt)),
+            integration_steps=integration_steps,
+            robot_step=make_robot_step(backend, robot, dt, integration_steps),
             state_tolerance=state_tolerance,
             max_steps=int(env_cfg.max_steps),
             workspace_low=jnp.asarray(workspace_low, dtype=jnp.float32),
@@ -215,22 +255,8 @@ class JaxSocialNav:
         cfg, rng = env_cfg, key
         if qp_failure is not None:
             action = jnp.where(jnp.asarray(qp_failure)[:, None], 0., action)
-        def advance_one(x, u):
-            u = jnp.asarray(u, dtype=x.dtype)
-            if cfg.integration_steps == 1:
-                result = cfg.robot.step(x, u, cfg.dt)
-                valid = cfg.robot.check_state_limits(result.state, cfg.state_tolerance)
-                return result.state, result.velocity[:2], result.action, ~valid
-            def substep(x, _):
-                result = cfg.robot.step(x, u, cfg.integration_dt)
-                valid = cfg.robot.check_state_limits(result.state, cfg.state_tolerance)
-                return result.state, (result.velocity[:2], result.action, valid)
-            x, (velocity, applied, valid) = jax.lax.scan(
-                substep, x, None, length=cfg.integration_steps)
-            return x, velocity[-1], applied[-1], ~jnp.all(valid)
-
-        next_robot_state, robot_vel, robot_action, physical_state_limit = jax.vmap(advance_one)(
-            state.robot_state, action)
+        next_robot_state, robot_vel, robot_action, physical_state_limit = jax.vmap(
+            lambda x, u: cfg.robot_step(cfg, x, u))(state.robot_state, action)
         moved_state = state._replace(robot_state=next_robot_state, robot_vel=robot_vel, robot_action=robot_action)
         moved_state = advance_obstacles(cfg, moved_state, rng)
         bounded_state = self._clip_robot_to_outer_bounds(cfg, moved_state)

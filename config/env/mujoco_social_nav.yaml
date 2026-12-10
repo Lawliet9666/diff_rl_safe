@@ -1,0 +1,11 @@
+# Same crowd-navigation task as crowd_dyn_var_num_env; the robot is advanced by MuJoCo MJX.
+defaults:
+  - crowd_dyn_var_num_env
+  - _self_
+
+scenario: mujoco_social_nav  # This environment's name; selecting it selects MuJoCo MJX robot physics.
+
+simulation:
+  # Upper bound on the MuJoCo timestep [s]; env.dt stays the policy/controller period.
+  # null: robot.max_integration_dt, i.e. the same substeps as the analytic model.
+  physics_dt: null

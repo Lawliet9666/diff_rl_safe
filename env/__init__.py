@@ -1,15 +1,33 @@
 """Common reset/step/observe environment interface."""
 
 
+# The shared JAX SocialNav task serves two robot steps: the analytic robot model ("jax") and
+# MuJoCo MJX ("mjx", env/mjx_env). The environment name selects between them.
+MUJOCO_SCENARIO = "mujoco_social_nav"
+JAX_TASK_BACKENDS = ("jax", "mjx")
+
+
+def env_backend(config):
+    """How the selected environment advances the robot.
+
+    env=mujoco_social_nav uses MuJoCo MJX; other SocialNav environments use the analytic
+    model. An explicit env.backend (the CRAX configuration) takes precedence.
+    """
+    backend = config.env.get("backend")
+    if backend is not None:
+        return backend
+    return "mjx" if config.env.get("scenario") == MUJOCO_SCENARIO else "jax"
+
+
 def make_env(config, *, robot=None):
-    backend = config.env.get("backend", "jax")
-    if backend == "jax":
+    backend = env_backend(config)
+    if backend in JAX_TASK_BACKENDS:
         from env.jax_env.jax_social_nav import JaxSocialNav
         return JaxSocialNav()
     if backend == "crax_mjx":
         from env.crax_env.crax_social_nav import CraxSocialNav
         return CraxSocialNav(config, robot=robot)
-    raise ValueError(f"Unsupported environment backend {backend!r}; use jax or crax_mjx")
+    raise ValueError(f"Unsupported environment backend {backend!r}; use jax, mjx or crax_mjx")
 
 
 def episode_outcomes(done, success, collision, qp_failure=None):

@@ -64,8 +64,9 @@ def _prepare_controller(config):
 
     if not isinstance(config.seed, int) or isinstance(config.seed, bool):
         raise ValueError("seed must be an integer")
-    if config.env.get("backend", "jax") != "jax":
-        raise ValueError("controller runner requires the original JAX crowd backend")
+    from env import JAX_TASK_BACKENDS, env_backend
+    if env_backend(config) not in JAX_TASK_BACKENDS:
+        raise ValueError("controller runner requires the JAX SocialNav task (analytic or MuJoCo MJX)")
     if config.env.humans.use_gmm:
         raise ValueError("controller runner requires GMM noise disabled")
     if not math.isfinite(config.env.dt) or config.env.dt <= 0:
@@ -423,10 +424,11 @@ class Evaluator:
             self.config.trainer.cbf_rl = {"enabled": enabled}
             print(f"Loaded legacy checkpoint configuration: trainer.cbf_rl.enabled={enabled}", flush=True)
         self.episodes = int((1 if self.is_controller else 50) if episodes is None else episodes)
-        backend = self.config.env.get("backend", "jax")
-        if backend not in ("jax", "crax_mjx"):
-            raise ValueError(f"Unsupported environment backend {backend!r}; use jax or crax_mjx")
-        if self.visualize and self.config.env.get("backend", "jax") == "crax_mjx":
+        from env import env_backend
+        backend = env_backend(self.config)
+        if backend not in ("jax", "mjx", "crax_mjx"):
+            raise ValueError(f"Unsupported environment backend {backend!r}; use jax, mjx or crax_mjx")
+        if self.visualize and backend == "crax_mjx":
             # Select renderer before importing MuJoCo.
             os.environ.setdefault("MUJOCO_GL", "osmesa")
         if device:

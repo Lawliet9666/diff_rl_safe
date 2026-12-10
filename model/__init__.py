@@ -37,13 +37,14 @@ __all__ = ["get_model_module", "make_action_fn", "prepare_robot_policy"]
 def prepare_robot_policy(config):
     """Resolve Robot-derived policy dimensions and validate model support."""
     from omegaconf import open_dict
+    from env import JAX_TASK_BACKENDS, env_backend
     from env.robots import make_robot
     robot = make_robot(config)
     if robot.robot_type not in {"single_integrator", "unicycle"}:
         if config.model.type not in {"barriernet_gnn", "barriernet_mlp", "ppo_mlp", "ppo_gnn"}:
             raise ValueError("New RL robots require BarrierNet or PPO GNN/MLP")
-        if config.env.get("backend", "jax") != "jax":
-            raise ValueError("New RL robots currently require the JAX environment")
+        if env_backend(config) not in JAX_TASK_BACKENDS:
+            raise ValueError("New RL robots currently require the JAX SocialNav task (analytic or MuJoCo MJX)")
         if (robot.robot_type == "humanoid" and config.model.type not in {"ppo_mlp", "ppo_gnn"}
                 and robot.barrier not in {"distance", "clearance"}):
             raise ValueError("Humanoid RL currently requires the distance or clearance HOCBF")

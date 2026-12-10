@@ -39,6 +39,31 @@ bash scripts/run_local.sh cbf unicycle --device cpu --visualize
 bash scripts/run_local.sh ppo_filter unicycle --device cpu trainer.total_timesteps=1024
 ```
 
+### Analytic or MuJoCo environment
+
+The robot is advanced by its analytic model (default) or by MuJoCo MJX. Crowd motion, reward,
+observation and termination are the same code in both cases; only the robot step differs.
+
+```bash
+# Analytic robot model (default)
+bash scripts/run_local.sh ppo humanoid --device cpu
+
+# MuJoCo MJX robot physics
+DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mujoco_social_nav
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `env` | `crowd_dyn_var_num_env` | `mujoco_social_nav` keeps the same task and advances the robot with MuJoCo MJX. |
+| `env.simulation.physics_dt` | `null` | Upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
+| `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
+
+MuJoCo MJX currently supports `humanoid`; other robots report a clear error. It needs `mujoco`
+and `mujoco-mjx`, which `environment.yml` does not install, so point `DIFFRL_ENV` at an
+environment that has them (tested with mujoco 3.11.0, mujoco-mjx 3.11.0 and jax 0.6.0).
+MuJoCo runs are saved under `outputs/mujoco_social_nav/runs/` with `-mjx` in their run name,
+and `eval` reloads them without extra flags.
+
 ### Methods
 
 | Method / launcher selector                                              | How it works                                                                                                        |
@@ -122,7 +147,7 @@ YAML files under `config/` are grouped by purpose:
 | --- | --- | --- |
 | Robot | [config/robot/](config/robot/) | Robot size, input/state limits, goal settings, and robot-specific reward scales. |
 | Policy | [config/model/](config/model/) | GNN/MLP architecture, observation history, exploration, and BarrierNet QP settings. |
-| Environment | [config/env/](config/env/) | Crowd motion, workspace, time step, episode length, and shared rewards. |
+| Environment | [config/env/](config/env/) | Crowd motion, workspace, time step, episode length, shared rewards, and the robot-physics backend. |
 | Controller | [config/controller/cbf_qp.yaml](config/controller/cbf_qp.yaml) | Nominal-control gains, CBF gains, and controller QP settings. |
 | PPO trainer | [config/trainer/ppo.yaml](config/trainer/ppo.yaml) | Training budget, PPO updates, learning rate, and fixed safety-filter settings. |
 | Shared | [config/base.yaml](config/base.yaml) | Random seed, device, W&B, and output settings. |
@@ -135,10 +160,13 @@ YAML files under `config/` are grouped by purpose:
 diff_rl_safe/
 ├── config/             # Experiment settings and robot limits
 ├── controller/         # CBF controller and fixed safety filter
-├── env/                # Robot dynamics, crowds, rewards, rendering
+├── env/                # Robot dynamics (analytic and MuJoCo MJX), crowds, rewards, rendering
 ├── model/              # GNN/MLP policies and differentiable CBF-QP
 ├── solver/jax_qpth/    # Differentiable QP solver
 ├── trainer/            # Shared PPO training and evaluation
 ├── scripts/            # Local/HPC launchers and evaluation entry points
+├── tests/              # pytest suite: analytic regression and MuJoCo parity
 └── utils.py            # Device and checkpoint utilities
 ```
+
+Run the tests with `micromamba run -n <env> python -m pytest tests` (CPU; the MuJoCo tests need MuJoCo MJX).

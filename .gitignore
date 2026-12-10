@@ -10,5 +10,4 @@ wandb/
 multirun/
 *.log
 .DS_Store
-/tests/
 /test/

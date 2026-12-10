@@ -14,6 +14,8 @@ Methods and robots run sequentially on this machine; Matilda submits separate jo
 Defaults: CPU, 4 threads, 4 environments, batch 1024; CUDA uses 8 threads,
 16 environments and batch 4096. RL targets 15M steps, 30 humans and W&B online.
 An active diffrl environment is respected; otherwise the installed Micromamba diffrl is selected.
+DIFFRL_ENV names another Micromamba environment, for example one with MuJoCo MJX installed.
+Append env=mujoco_social_nav to advance the robot with MuJoCo MJX (default: analytic model).
 CPU_THREADS sets thread limits, not CPU affinity. --gpu sets visibility only;
 omit it under Slurm to preserve the allocated GPU. Extra overrides take precedence.
 RUN_NAME is a prefix; each run appends method, robot and a timestamp.
@@ -83,9 +85,10 @@ else
 fi
 if [[ ! "$threads" =~ ^[1-9][0-9]*$ ]]; then printf 'CPU_THREADS must be a positive integer.\n' >&2; exit 2; fi
 python_command=(python)
-prefix="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}/envs/diffrl"
+env_name="${DIFFRL_ENV:-diffrl}"
+prefix="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}/envs/$env_name"
 active_env="${CONDA_PREFIX:-}"
-if [[ "${active_env##*/}" != diffrl && "${CONDA_DEFAULT_ENV:-}" != diffrl && -f "$prefix/conda-meta/history" ]]; then
+if [[ "${active_env##*/}" != "$env_name" && "${CONDA_DEFAULT_ENV:-}" != "$env_name" && -f "$prefix/conda-meta/history" ]]; then
   mamba="${MAMBA_EXE:-$(command -v micromamba || true)}"
   mamba="${mamba:-$HOME/.local/bin/micromamba}"
   [[ -x "$mamba" ]] || { printf 'Micromamba not found; run bash scripts/setup.sh --device %s\n' "$device" >&2; exit 2; }

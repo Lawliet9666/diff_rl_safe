@@ -4,6 +4,8 @@ import math
 
 import jax.numpy as jnp
 
+from env import JAX_TASK_BACKENDS, env_backend
+
 
 def discounted_return(batch, gamma):
     """Use the first episode segment; bootstrap timeouts before auto-reset."""
@@ -30,9 +32,9 @@ def make_reward_loss(config):
         raise ValueError("trainer.reward_loss.weight must be finite and >= 0")
     if weight == 0:
         return None
-    if config.env.get("backend", "jax") != "jax" or config.model.type not in {
+    if env_backend(config) not in JAX_TASK_BACKENDS or config.model.type not in {
             "barriernet_gnn", "barriernet_mlp"}:
-        raise ValueError("reward_loss requires BarrierNet and the JAX navigation environment")
+        raise ValueError("reward_loss requires BarrierNet and the JAX SocialNav task (analytic or MuJoCo MJX)")
     if config.trainer.safety_filter.enabled:
         raise ValueError("reward_loss cannot use the external PPO safety filter")
     horizon = section.horizon

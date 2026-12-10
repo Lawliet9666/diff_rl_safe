@@ -29,7 +29,7 @@ from trainer.ppo_core import (
     make_ppo_update_fn,
     tree_all_finite,
 )
-from env import make_env
+from env import env_backend, make_env
 from controller import make_safety_filter
 from trainer.evaluation import evaluate_env
 from trainer.ppo_rollout import make_rollout_collector
@@ -128,6 +128,8 @@ class PPOTrainer:
             run_name += "-safetyfilter"
             if trainer.cbf_rl.enabled:
                 run_name += "-cbfrl"
+        if env_backend(self.config) == "mjx":
+            run_name += "-mjx"
         run_name += "-braxppo"
         lr_schedule = str(getattr(trainer, "learning_rate_schedule", "linear")).strip().lower()
         if lr_schedule == "adaptive_kl":
