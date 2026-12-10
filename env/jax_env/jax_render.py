@@ -179,7 +179,10 @@ def render_jax_social_nav_frame(
 
 
 def save_videos(video_dir, traces, records, env_cfg, hparams, module):
+    from env import frame_renderer
     from scripts.eval import save_video
+
+    render = frame_renderer(env_cfg)
 
     for index, (trace, record) in enumerate(zip(traces, records)):
         trajectory, frames = [], []
@@ -192,7 +195,7 @@ def save_videos(video_dir, traces, records, env_cfg, hparams, module):
             status = frame["status"]
             if frame_index == len(trace)-1 and status == "running":
                 status = "timeout"
-            frames.append(render_jax_social_nav_frame(
+            frames.append(render(
                 env_cfg, state, status=status, robot_traj=trajectory, qp_viz=qp_viz))
         status = ("qp_failure" if record.get("qp_failure", False) else "collision" if record["collision"] else "success" if record["success"]
                   else "timeout")

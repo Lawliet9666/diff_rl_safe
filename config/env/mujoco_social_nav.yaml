@@ -9,3 +9,11 @@ simulation:
   # Upper bound on the MuJoCo timestep [s]; env.dt stays the policy/controller period.
   # null: robot.max_integration_dt, i.e. the same substeps as the analytic model.
   physics_dt: null
+
+render:
+  # Videos are a MuJoCo 3-D replay with a top-down inset; without OpenGL the 2-D plot is used.
+  width: 960
+  height: 720
+  # Optional Unitree G1 MJCF for the humanoid (repo-relative or absolute); a simple figure
+  # is drawn when the file is missing.
+  humanoid_model: data/assets/unitree_g1/g1.xml

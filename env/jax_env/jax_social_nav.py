@@ -97,6 +97,7 @@ class JaxSocialNavConfig(NamedTuple):
     integration_steps: int
     state_tolerance: float
     robot_step: object = analytic_robot_step
+    render: object = None  # MuJoCo video settings (env=mujoco_social_nav); None: 2-D plot.
 
     @property
     def integration_dt(self):
@@ -193,10 +194,14 @@ class JaxSocialNav:
             if not math.isfinite(max_dt) or max_dt <= 0:
                 raise ValueError("env.simulation.physics_dt must be null or positive")
         integration_steps = max(1, math.ceil(dt/max_dt))
+        render = None
+        if backend == "mjx":
+            render = {str(name): value for name, value in dict(get(env_cfg, "render", None) or {}).items()}
         return JaxSocialNavConfig(
             dt=dt,
             integration_steps=integration_steps,
             robot_step=make_robot_step(backend, robot, dt, integration_steps),
+            render=render,
             state_tolerance=state_tolerance,
             max_steps=int(env_cfg.max_steps),
             workspace_low=jnp.asarray(workspace_low, dtype=jnp.float32),

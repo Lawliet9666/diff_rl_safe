@@ -11,3 +11,4 @@ multirun/
 *.log
 .DS_Store
 /test/
+/data

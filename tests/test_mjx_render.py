@@ -1,0 +1,58 @@
+"""Videos for env=mujoco_social_nav are drawn by MuJoCo; other environments keep the 2-D plot."""
+import jax
+import numpy as np
+import pytest
+
+from conftest import ROOT, build_env
+
+mujoco = pytest.importorskip("mujoco.mjx", reason="env=mujoco_social_nav needs MuJoCo MJX") and pytest.importorskip("mujoco")
+
+MUJOCO = ("robot=humanoid", "env.humans.num_humans=6", "env=mujoco_social_nav")
+G1 = ROOT / "data" / "assets" / "unitree_g1" / "g1.xml"
+
+
+def scene(*overrides):
+    from env.mjx_env.mjx_render import DEFAULTS, build_scene
+
+    env_cfg = build_env(*MUJOCO, *overrides)[3]
+    return build_scene(env_cfg, {**DEFAULTS, **env_cfg.render})
+
+
+def test_scene_compiles_with_a_simple_figure_when_the_g1_model_is_missing():
+    model, root, description = scene("env.render.humanoid_model=missing/g1.xml")
+    assert description == "simple figure" and model.joint(root).type[0] == mujoco.mjtJoint.mjJNT_FREE
+    assert model.nmocap == 6 + 2  # pedestrians, goal and robot footprint
+
+
+@pytest.mark.skipif(not G1.is_file(), reason="Unitree G1 model not installed under data/assets")
+def test_scene_uses_the_g1_model_when_present():
+    model, root, description = scene()
+    assert description == str(G1) and model.nmesh > 0 and root.startswith("robot/")
+
+
+def test_analytic_environment_keeps_the_plot_renderer():
+    from env import frame_renderer
+    from env.jax_env.jax_render import render_jax_social_nav_frame
+
+    env_cfg = build_env("robot=humanoid", "env.humans.num_humans=6")[3]
+    assert env_cfg.render is None and frame_renderer(env_cfg) is render_jax_social_nav_frame
+
+
+def test_frame_is_a_rendered_scene_with_banner():
+    try:  # Offscreen OpenGL is a property of the machine, not of this code.
+        probe = mujoco.Renderer(mujoco.MjModel.from_xml_string("<mujoco><worldbody/></mujoco>"), 8, 8)
+        probe.close()
+    except Exception as error:  # noqa: BLE001
+        pytest.skip(f"no offscreen OpenGL context: {error}")
+    from env import frame_renderer
+    from env.mjx_env import mjx_render
+
+    _, _, env, env_cfg = build_env(*MUJOCO, "env.render.width=480", "env.render.height=360")
+    assert frame_renderer(env_cfg) is mjx_render.render_frame
+    state = env.planar_state(env_cfg, env.reset_fn(env_cfg, jax.random.PRNGKey(0), 1))
+    trajectory = np.asarray(state.robot_state)[0, :2] + np.array([[0., 0.], [.3, .1], [.6, .1]])
+    image = mjx_render.render_frame(env_cfg, state, status="running", robot_traj=trajectory,
+                                    qp_viz=dict(topk_ids=np.array([0, 1])))
+    assert image.shape == (360, 480, 3) and image.dtype == np.uint8
+    assert len(np.unique(image.reshape(-1, 3), axis=0)) > 500      # a lit 3-D scene, not a flat fill
+    assert np.all(image[2, 5] == (25, 30, 35))                     # status banner

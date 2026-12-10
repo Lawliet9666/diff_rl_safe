@@ -19,6 +19,21 @@ def env_backend(config):
     return "mjx" if config.env.get("scenario") == MUJOCO_SCENARIO else "jax"
 
 
+def frame_renderer(env_cfg):
+    """Video frame function: the MuJoCo scene for env=mujoco_social_nav, otherwise the 2-D plot."""
+    from env.jax_env.jax_render import render_jax_social_nav_frame
+    if getattr(env_cfg, "render", None) is None:
+        return render_jax_social_nav_frame
+    from env.mjx_env import mjx_render
+    try:
+        mjx_render.prepare(env_cfg)
+    except Exception as error:  # No usable OpenGL context is a property of the machine.
+        print(f"MuJoCo rendering unavailable ({type(error).__name__}: {error}); "
+              "using the 2-D renderer.", flush=True)
+        return render_jax_social_nav_frame
+    return mjx_render.render_frame
+
+
 def make_env(config, *, robot=None):
     backend = env_backend(config)
     if backend in JAX_TASK_BACKENDS:

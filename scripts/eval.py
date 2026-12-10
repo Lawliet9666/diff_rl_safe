@@ -282,12 +282,11 @@ def _run_controller_episode(config, *, setup=None):
     return (summary, history, np.asarray(goal), crowd), cfg, robot_model
 
 
-def _render_controller_frame(cfg, history, index, crowd, robot, robot_model):
+def _render_controller_frame(cfg, history, index, crowd, robot, robot_model, render):
     """Adapt controller states to the shared renderer."""
     import jax.numpy as jnp
     from env.jax_env.jax_social_nav import JaxSocialNav
 
-    from env.jax_env.jax_render import render_jax_social_nav_frame
     state = jnp.asarray(history["state"][index])
     frame_state = JaxSocialNav.planar_state(cfg, crowd._replace(robot_state=state[None, :]))
     frame_state = frame_state._replace(
@@ -295,17 +294,21 @@ def _render_controller_frame(cfg, history, index, crowd, robot, robot_model):
         step_count=jnp.array([round(float(history["time"][index])/cfg.dt)], jnp.int32))
     qp_viz = dict(topk_ids=np.flatnonzero(history["active_obstacles"][index]),
                   lookahead_distance=robot_model.lookahead if robot == "unicycle" else 0.)
-    return render_jax_social_nav_frame(cfg, frame_state, status=str(history["status"][index]),
+    return render(cfg, frame_state, status=str(history["status"][index]),
         robot_traj=history["state"][:index+1, :2], qp_viz=qp_viz, robot_type=robot)
 
 
 def _save_controller_video(path, cfg, history, crowd, robot, robot_model):
+    from env import frame_renderer
+
+    render = frame_renderer(cfg)
+
     # Render lazily to limit memory use.
     class Frames:
         def __getitem__(self, index):
             if index >= len(history["state"]):
                 raise IndexError(index)
-            return _render_controller_frame(cfg, history, index, crowd, robot, robot_model)
+            return _render_controller_frame(cfg, history, index, crowd, robot, robot_model, render)
     save_video(path, Frames(), fps=1./cfg.dt)
 
 

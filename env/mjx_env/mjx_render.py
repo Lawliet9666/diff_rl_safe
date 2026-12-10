@@ -1,0 +1,251 @@
+"""MuJoCo videos for env=mujoco_social_nav: an offscreen 3-D replay of recorded states.
+
+The scene is a render-only MuJoCo model (checkered floor, pedestrians, goal, robot); it is
+separate from the contact-free physics model and is posed from the planar robot state and
+crowd positions the task already records. The humanoid is drawn with a Unitree G1 model when
+``env.render.humanoid_model`` exists, otherwise with a simple figure.
+"""
+import atexit
+import math
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULTS = dict(width=960, height=720, inset=250, distance=9.0, azimuth=135.0, elevation=-32.0,
+                humanoid_model="data/assets/unitree_g1/g1.xml")
+BANNER = 46
+PEDESTRIAN_HEIGHT = 1.7
+GREY, RED, BLUE, YELLOW = (.62, .64, .68, 1.), (.90, .12, .10, 1.), (.15, .42, .95, 1.), (.96, .80, .12, .85)
+# Standing pose of the G1 (joint-name suffix -> angle [rad]); unknown joints stay at zero.
+G1_ROOT_HEIGHT = 0.7837
+G1_POSE = {"hip_pitch_joint": -0.1, "knee_joint": 0.3, "ankle_pitch_joint": -0.2,
+           "shoulder_pitch_joint": 0.2, "elbow_joint": 1.28,
+           "left_shoulder_roll_joint": 0.2, "right_shoulder_roll_joint": -0.2}
+
+
+def _scene_xml(cfg, settings):
+    low, high = np.asarray(cfg.workspace_low, float), np.asarray(cfg.workspace_high, float)
+    center, half = ((low + high) / 2).tolist(), ((high - low) / 2).tolist()
+    low, high = low.tolist(), high.tolist()  # Plain floats: numpy scalars do not format as XML numbers.
+    radius, tolerance = float(cfg.human_radius), float(cfg.goal_tolerance)
+    cylinder = PEDESTRIAN_HEIGHT / 2 - radius
+    edges = "".join(
+        f'<geom type="box" pos="{x!r} {y!r} .01" size="{sx!r} {sy!r} .01" rgba=".95 .95 .95 1"/>'
+        for x, y, sx, sy in ((center[0], low[1], half[0], .03), (center[0], high[1], half[0], .03),
+                             (low[0], center[1], .03, half[1]), (high[0], center[1], .03, half[1])))
+    humans = "".join(
+        f'<body name="human{i}" mocap="true" pos="{100 + 2 * i} 100 0">'
+        f'<geom name="human{i}" type="capsule" fromto="0 0 {radius!r} 0 0 {radius + 2 * cylinder!r}" '
+        f'size="{radius!r}" rgba="{" ".join(map(str, GREY))}"/></body>'
+        for i in range(int(cfg.num_humans)))
+    return f"""
+<mujoco model="social_nav_scene">
+  <visual>
+    <global offwidth="{settings['width']}" offheight="{settings['height']}"/>
+    <headlight diffuse=".6 .6 .6" ambient=".35 .35 .35" specular="0 0 0"/>
+    <rgba haze=".15 .25 .35 1"/>
+    <quality shadowsize="4096"/>
+  </visual>
+  <statistic extent="12" center="{center[0]!r} {center[1]!r} 1"/>
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1=".32 .46 .62" rgb2=".02 .03 .05"
+             width="512" height="3072"/>
+    <texture name="ground" type="2d" builtin="checker" mark="edge" rgb1=".2 .3 .4" rgb2=".1 .2 .3"
+             markrgb=".8 .8 .8" width="300" height="300"/>
+    <material name="ground" texture="ground" texuniform="true" texrepeat="1 1" reflectance=".2"/>
+  </asset>
+  <worldbody>
+    <light name="sun" pos="0 0 8" dir="-.35 -.25 -1" directional="true" castshadow="true"
+           diffuse=".75 .75 .75" specular=".1 .1 .1"/>
+    <geom name="floor" type="plane" size="0 0 .05" material="ground"/>
+    {edges}
+    <body name="goal" mocap="true" pos="0 0 .012">
+      <geom name="goal" type="cylinder" size="{tolerance!r} .012" rgba="{" ".join(map(str, YELLOW))}"/>
+    </body>
+    <body name="footprint" mocap="true" pos="0 0 .008">
+      <geom name="footprint" type="cylinder" size="{float(cfg.robot_radius)!r} .008" rgba=".15 .42 .95 .45"/>
+    </body>
+    {humans}
+  </worldbody>
+</mujoco>
+"""
+
+
+def _simple_figure(spec, mujoco):
+    """Fallback humanoid: torso, head and legs on a free-floating root at G1 pelvis height."""
+    body = spec.worldbody.add_body(name="figure", pos=[0, 0, G1_ROOT_HEIGHT])
+    body.add_freejoint(name="figure_root")
+    capsule, sphere = mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_SPHERE
+    body.add_geom(type=capsule, fromto=[0, 0, .05, 0, 0, .42], size=[.13, 0, 0], rgba=BLUE)
+    body.add_geom(type=sphere, pos=[0, 0, .62], size=[.11, 0, 0], rgba=(.85, .88, .95, 1.))
+    body.add_geom(type=sphere, pos=[.1, 0, .63], size=[.035, 0, 0], rgba=(.1, .1, .1, 1.))
+    for side in (-1, 1):
+        body.add_geom(type=capsule, fromto=[0, side * .09, -.02, 0, side * .09, -.72],
+                      size=[.065, 0, 0], rgba=(.2, .22, .3, 1.))
+        body.add_geom(type=capsule, fromto=[0, side * .2, .36, .05, side * .22, .02],
+                      size=[.045, 0, 0], rgba=BLUE)
+    return "figure_root"
+
+
+def build_scene(cfg, settings):
+    """Compile the render-only model. Returns (model, root joint name, robot model description)."""
+    import mujoco
+
+    spec = mujoco.MjSpec.from_string(_scene_xml(cfg, settings))
+    model_path = settings.get("humanoid_model")
+    model_path = None if not model_path else Path(str(model_path))
+    if model_path is not None and not model_path.is_absolute():
+        model_path = REPO_ROOT / model_path
+    if cfg.robot_type == "humanoid" and model_path is not None and model_path.is_file():
+        robot = mujoco.MjSpec.from_file(str(model_path))
+        root = next(joint.name for joint in robot.joints
+                    if joint.type == mujoco.mjtJoint.mjJNT_FREE)
+        spec.attach(robot, frame=spec.worldbody.add_frame(), prefix="robot/")
+        return spec.compile(), f"robot/{root}", str(model_path)
+    root = _simple_figure(spec, mujoco)
+    return spec.compile(), root, "simple figure"
+
+
+class SceneRenderer:
+    """Poses the render-only scene and returns RGB frames with a status banner."""
+
+    def __init__(self, cfg):
+        import mujoco
+
+        self.mujoco, self.cfg = mujoco, cfg
+        settings = {**DEFAULTS, **(cfg.render or {})}
+        self.settings = settings
+        self.model, self.root_joint, self.robot_model = build_scene(cfg, settings)
+        self.data = mujoco.MjData(self.model)
+        self.root = int(self.model.joint(self.root_joint).qposadr[0])
+        for index in range(self.model.njnt):
+            name = self.model.joint(index).name
+            for suffix, angle in G1_POSE.items():
+                if name.startswith("robot/") and name.endswith(suffix):
+                    self.data.qpos[self.model.joint(index).qposadr[0]] = angle
+        count = int(cfg.num_humans)
+        self.human_geoms = np.array([self.model.geom(f"human{i}").id for i in range(count)])
+        self.human_mocap = np.array([self.model.body(f"human{i}").mocapid[0] for i in range(count)])
+        self.goal_mocap = int(self.model.body("goal").mocapid[0])
+        self.footprint_mocap = int(self.model.body("footprint").mocapid[0])
+        self.main = mujoco.Renderer(self.model, settings["height"], settings["width"])
+        self.overview = mujoco.Renderer(self.model, settings["inset"], settings["inset"])
+        self.camera, self.top = mujoco.MjvCamera(), mujoco.MjvCamera()
+        self.camera.distance = settings["distance"]
+        self.camera.azimuth, self.camera.elevation = settings["azimuth"], settings["elevation"]
+        low, high = np.asarray(cfg.workspace_low, float), np.asarray(cfg.workspace_high, float)
+        self.top.lookat[:] = [*((low + high) / 2), 0.]
+        self.top.azimuth, self.top.elevation = 90., -90.
+        # Fit the workspace plus a margin in the square inset (fovy is 45 degrees by default).
+        fovy = math.radians(float(self.model.vis.global_.fovy))
+        self.top.distance = 0.5 * 1.25 * float(np.max(high - low)) / math.tan(fovy / 2)
+        self.font = _font(17)
+
+    def frame(self, pose, humans, mask, goal, selected, trajectory, lines):
+        mujoco, model, data = self.mujoco, self.model, self.data
+        x, y, yaw = (float(value) for value in pose)
+        data.qpos[self.root:self.root + 3] = [x, y, G1_ROOT_HEIGHT]
+        data.qpos[self.root + 3:self.root + 7] = [math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)]
+        active = np.asarray(mask) > .5
+        hidden = np.stack([100. + 2 * np.arange(len(active)), np.full(len(active), 100.)], axis=-1)
+        data.mocap_pos[self.human_mocap, :2] = np.where(active[:, None], np.asarray(humans), hidden)
+        data.mocap_pos[self.goal_mocap, :2] = np.asarray(goal)
+        data.mocap_pos[self.footprint_mocap, :2] = [x, y]
+        model.geom_rgba[self.human_geoms] = GREY
+        for index in np.asarray(selected, int).reshape(-1):
+            if 0 <= index < len(active) and active[index]:
+                model.geom_rgba[self.human_geoms[index]] = RED
+        mujoco.mj_forward(model, data)
+        self.camera.lookat[:] = [x, y, 0.9]
+        path = np.asarray(trajectory, float).reshape(-1, 2)
+        images = []
+        for renderer, camera, width in ((self.main, self.camera, .025), (self.overview, self.top, .07)):
+            renderer.update_scene(data, camera=camera)
+            _add_path(mujoco, renderer.scene, path, width)
+            images.append(renderer.render())
+        return _compose(images[0], images[1], lines, self.font)
+
+    def close(self):
+        self.main.close()
+        self.overview.close()
+
+
+def _add_path(mujoco, scene, path, width):
+    """Draw the travelled path just above the floor as connected segments."""
+    for start, end in zip(path[:-1], path[1:]):
+        if scene.ngeom >= scene.maxgeom or np.allclose(start, end):
+            continue
+        geom = scene.geoms[scene.ngeom]
+        mujoco.mjv_initGeom(geom, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3), np.zeros(3),
+                            np.eye(3).ravel(), np.asarray(BLUE, np.float32))
+        mujoco.mjv_connector(geom, mujoco.mjtGeom.mjGEOM_CAPSULE, width,
+                             np.array([*start, .03]), np.array([*end, .03]))
+        scene.ngeom += 1
+
+
+def _font(size):
+    from PIL import ImageFont
+    try:
+        import matplotlib
+        return ImageFont.truetype(str(Path(matplotlib.get_data_path()) / "fonts/ttf/DejaVuSans.ttf"), size)
+    except (ImportError, OSError):
+        return ImageFont.load_default()
+
+
+def _compose(main, overview, lines, font):
+    """Paste the top-down overview into the corner and write the status banner."""
+    from PIL import Image, ImageDraw
+
+    image = Image.fromarray(main)
+    draw = ImageDraw.Draw(image)
+    width = image.size[0]
+    draw.rectangle((0, 0, width, BANNER), fill=(25, 30, 35))
+    for row, text in enumerate(lines[:2]):
+        draw.text((10, 4 + 20 * row), text, fill="white", font=font)
+    inset = Image.fromarray(overview)
+    left, top = width - inset.size[0] - 10, BANNER + 10
+    draw.rectangle((left - 2, top - 2, left + inset.size[0] + 1, top + inset.size[1] + 1), outline="white", width=2)
+    image.paste(inset, (left, top))
+    return np.asarray(image)
+
+
+_CACHE = {}
+
+
+def _close():
+    renderer = _CACHE.pop("renderer", None)
+    _CACHE.clear()
+    if renderer is not None:
+        renderer.close()
+
+
+def _renderer(cfg):
+    """One live renderer, rebuilt when the environment changes."""
+    if _CACHE.get("cfg") is not cfg:
+        first = not _CACHE
+        _close()
+        _CACHE.update(cfg=cfg, renderer=SceneRenderer(cfg))
+        if first:
+            # Registered after MuJoCo's own OpenGL teardown, so it runs before it at exit.
+            atexit.register(_close)
+    return _CACHE["renderer"]
+
+
+def prepare(env_cfg):
+    """Build the scene and its OpenGL context; raises if MuJoCo cannot render here."""
+    _renderer(env_cfg)
+
+
+def render_frame(env_cfg, state, status="", size=None, robot_traj=None, qp_viz=None, *, robot_type=None):
+    """Drop-in for render_jax_social_nav_frame: one planar state -> one RGB frame."""
+    del size
+    pose = np.asarray(state.robot_state)[0, :3]
+    time = float(np.asarray(state.step_count).reshape(-1)[0]) * float(env_cfg.dt)
+    selected = () if qp_viz is None else np.asarray(qp_viz.get("topk_ids", ()))
+    trajectory = pose[None, :2] if robot_traj is None else np.asarray(robot_traj)
+    renderer = _renderer(env_cfg)
+    lines = [f"MuJoCo MJX | {robot_type or env_cfg.robot_type} | t = {time:.1f} s | {status or 'running'}",
+             "red: pedestrians in the safety QP | blue: robot footprint and path | yellow: goal"]
+    return renderer.frame(pose, np.asarray(state.human_positions)[0], np.asarray(state.human_mask)[0],
+                          np.asarray(state.goal_pos)[0], selected, trajectory, lines)

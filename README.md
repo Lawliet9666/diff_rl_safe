@@ -56,6 +56,8 @@ DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mu
 | --- | --- | --- |
 | `env` | `crowd_dyn_var_num_env` | `mujoco_social_nav` keeps the same task and advances the robot with MuJoCo MJX. |
 | `env.simulation.physics_dt` | `null` | Upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
+| `env.render.width`, `env.render.height` | `960`, `720` | Size of MuJoCo videos written by `--visualize`. |
+| `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF used to draw the humanoid; a simple figure is drawn if the file is missing. |
 | `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
 
 MuJoCo MJX currently supports `humanoid`; other robots report a clear error. It needs `mujoco`
@@ -63,6 +65,11 @@ and `mujoco-mjx`, which `environment.yml` does not install, so point `DIFFRL_ENV
 environment that has them (tested with mujoco 3.11.0, mujoco-mjx 3.11.0 and jax 0.6.0).
 MuJoCo runs are saved under `outputs/mujoco_social_nav/runs/` with `-mjx` in their run name,
 and `eval` reloads them without extra flags.
+
+With `--visualize`, MuJoCo runs are rendered by MuJoCo as a 3-D replay with a top-down inset
+(headless through EGL on Linux); the analytic environment keeps the 2-D plot. The G1 model is
+not shipped with the repository: copy a Unitree G1 MJCF together with its `assets/` folder to
+`data/assets/unitree_g1/`. If MuJoCo cannot open an OpenGL context, the 2-D plot is used.
 
 ### Methods
 
