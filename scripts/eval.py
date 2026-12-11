@@ -421,13 +421,32 @@ def evaluate_controller(config, output, *, visualize=False, seeds=None, episodes
     return results[0] if len(results) == 1 else results
 
 
+def split_overrides(arguments):
+    """Command-line `key=value` arguments -> (environment name or None, other overrides).
+
+    `env=NAME` selects another environment, as in training; the rest change saved settings.
+    """
+    env, overrides = None, []
+    for argument in arguments:
+        key, separator, value = argument.partition("=")
+        if not separator or not key or key.startswith("-"):
+            raise ValueError(f"expected key=value, got {argument!r}")
+        if key == "env":
+            env = value
+        else:
+            overrides.append(argument)
+    return env, overrides
+
+
 def evaluation_config(config, env=None, overrides=()):
     """The run's saved configuration, optionally evaluated in another environment.
 
-    env names a file in config/env; its own settings (not those it inherits through
-    `defaults`) replace the run's, so the run's task settings are kept. For example
-    env=mujoco_social_nav evaluates a run trained on the analytic model with MuJoCo physics
-    (the walking G1 for the humanoid). overrides are KEY=VALUE pairs applied last.
+    Unlike Hydra in training, the run's saved settings are the starting point, so a run is
+    evaluated with what it was trained with. env names a file in config/env; its own settings
+    (not those it inherits through `defaults`) replace the run's, so the run's task settings
+    (crowd, workspace, episode length, robot limits) are kept. For example env=mujoco_social_nav
+    evaluates a run trained on the analytic model with MuJoCo physics (the walking G1 for the
+    humanoid). overrides are key=value pairs applied last.
     Returns (config, label), where label names the changed evaluation (None if unchanged).
     """
     labels = []
@@ -436,7 +455,7 @@ def evaluation_config(config, env=None, overrides=()):
     if env:
         path = Path(__file__).resolve().parents[1] / "config" / "env" / f"{env}.yaml"
         if not path.is_file():
-            raise FileNotFoundError(f"--env {env}: no {path}")
+            raise FileNotFoundError(f"env={env}: no {path}")
         settings = OmegaConf.load(path)
         settings.pop("defaults", None)
         config = OmegaConf.merge(config, {"env": settings})
@@ -444,7 +463,7 @@ def evaluation_config(config, env=None, overrides=()):
     if overrides:
         for override in overrides:
             if "=" not in override:
-                raise ValueError(f"--set expects KEY=VALUE, got {override!r}")
+                raise ValueError(f"expected key=value, got {override!r}")
         config = OmegaConf.merge(config, OmegaConf.from_dotlist(list(overrides)))
         labels.append("_".join(override.replace("=", "-") for override in overrides))
     return config, ("__".join(labels).replace("/", "-") if labels else None)
@@ -535,18 +554,24 @@ class Evaluator:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "key=value arguments change the saved run configuration for this evaluation: env=NAME evaluates "
+        "in another environment from config/env (e.g. env=mujoco_social_nav, the walking G1 for the "
+        "humanoid) and keeps the run's task settings; other keys change single settings, e.g. "
+        "env.safety_margin=0.08. Such evaluations are written to RUN_DIR/eval_<changes>/."))
     parser.add_argument("--save-dir", required=True, help="Run containing config.yaml (and checkpoints for RL)")
     parser.add_argument("--checkpoint", default="", help="One checkpoint; otherwise evaluate all")
     parser.add_argument("--seeds", default="", help="Comma-separated seeds; RL defaults to 100,...,1000, controller to config.seed")
     parser.add_argument("--episodes", type=int, default=None, help="Episodes per base seed; default 50 for RL, 1 for controller")
     parser.add_argument("--device", choices=["cpu", "cuda", "auto"])
     parser.add_argument("--visualize", action="store_true", help="Render evaluation episodes as MP4 videos")
-    parser.add_argument("--env", default="", help="Evaluate in another environment from config/env, e.g. "
-                        "mujoco_social_nav (the walking G1 for the humanoid); the run's task settings are kept")
-    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                        help="Change a saved setting for this evaluation, e.g. env.safety_margin=0.08; repeatable")
-    args = parser.parse_args()
+    parser.add_argument("overrides", nargs="*", metavar="key=value",
+                        help="Evaluate with changed settings, e.g. env=mujoco_social_nav env.safety_margin=0.08")
+    args = parser.parse_intermixed_args()
+    try:
+        env, overrides = split_overrides(args.overrides)
+    except ValueError as error:
+        parser.error(str(error))
     seeds = [int(seed.strip()) for seed in args.seeds.split(",") if seed.strip()] if args.seeds else None
     Evaluator(args.save_dir, args.visualize, args.device, seeds, args.episodes,
-              env=args.env or None, overrides=args.set).eval_all_ckpts(args.checkpoint or None)
+              env=env, overrides=overrides).eval_all_ckpts(args.checkpoint or None)

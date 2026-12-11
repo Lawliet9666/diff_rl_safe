@@ -177,17 +177,18 @@ bash scripts/run_local.sh eval "$RUN_DIR" --device cpu \
 
 # The same run on the walking G1 (MuJoCo), with a larger safety margin
 DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh eval "$RUN_DIR" --device cpu \
-  --env mujoco_social_nav --set env.safety_margin=0.08 --seeds 100 --episodes 50 --visualize
+  env=mujoco_social_nav env.safety_margin=0.08 --seeds 100 --episodes 50 --visualize
 ```
 
-`--env` evaluates a run in another environment from `config/env`; the run's task settings
-(crowd, workspace, episode length, robot limits) are kept. `--set KEY=VALUE` changes one saved
-setting for the evaluation. Such evaluations are written to `RUN_DIR/eval_<env>__<settings>/`,
-next to the run's own results.
+Evaluation starts from the run's saved configuration, so a run is evaluated with what it was
+trained with. `key=value` arguments change it for this evaluation only: `env=NAME` evaluates in
+another environment from `config/env` and, unlike `env=` in training, keeps the run's task
+settings (crowd, workspace, episode length, robot limits); other keys change single settings.
+Such evaluations are written to `RUN_DIR/eval_<env>__<settings>/`, next to the run's own results.
 
 ## Parameters
 
-Defaults below are for `scripts/run_local.sh`. Append Hydra overrides as `key=value`; set `CPU_THREADS` before the command. Evaluation uses the saved run configuration and the `--...` options below.
+Defaults below are for `scripts/run_local.sh`. Append Hydra overrides as `key=value`; set `CPU_THREADS` before the command. Evaluation uses the saved run configuration, the `--...` options below and `key=value` changes (see Evaluation).
 
 | Parameter | Default | Purpose |
 | --- | --- | --- |
@@ -211,8 +212,7 @@ Defaults below are for `scripts/run_local.sh`. Append Hydra overrides as `key=va
 | `--episodes` | RL: `50`; CBF: `1` | Episodes per base seed. |
 | `--checkpoint` | All saved checkpoints | Evaluate one specified RL checkpoint. |
 | `--visualize` | Off | Save evaluation videos. |
-| `--env` | The run's environment | Evaluate in another environment, e.g. `mujoco_social_nav`. |
-| `--set` | None | `KEY=VALUE` change to the saved configuration for this evaluation; repeatable. |
+| `env=NAME`, `key=value` | The run's saved settings | Evaluation only: another environment (e.g. `env=mujoco_social_nav`) or changed settings (e.g. `env.safety_margin=0.08`). |
 
 For example, change the crowd size and training budget:
 

@@ -1,4 +1,4 @@
-"""scripts/eval.py --env/--set: evaluate a saved run in another environment without touching its settings."""
+"""scripts/eval.py key=value arguments: evaluate a saved run in another environment without touching its settings."""
 import pytest
 from omegaconf import OmegaConf
 
@@ -34,7 +34,18 @@ def test_bad_arguments_are_rejected():
     from scripts.eval import evaluation_config
 
     saved = compose_config("robot=humanoid")
-    with pytest.raises(FileNotFoundError, match="--env missing_env"):
+    with pytest.raises(FileNotFoundError, match="env=missing_env"):
         evaluation_config(saved, "missing_env")
-    with pytest.raises(ValueError, match="KEY=VALUE"):
+    with pytest.raises(ValueError, match="key=value"):
         evaluation_config(saved, None, ["env.safety_margin"])
+
+
+def test_command_line_key_values_select_the_environment_and_settings():
+    from scripts.eval import split_overrides
+
+    assert split_overrides(["env=mujoco_social_nav", "env.safety_margin=0.08"]) == (
+        "mujoco_social_nav", ["env.safety_margin=0.08"])
+    assert split_overrides([]) == (None, [])
+    for bad in ("env.safety_margin", "=1", "--env=mujoco_social_nav"):
+        with pytest.raises(ValueError, match="key=value"):
+            split_overrides([bad])
