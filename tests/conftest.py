@@ -8,6 +8,8 @@ from pathlib import Path
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 os.environ.setdefault("JAX_ENABLE_X64", "true")
 os.environ.setdefault("WANDB_MODE", "disabled")
+# Random numbers as in JAX >= 0.5 (the reference data was recorded so); older JAX defaults differ.
+os.environ.setdefault("JAX_THREEFRY_PARTITIONABLE", "1")
 if sys.platform.startswith("linux"):
     os.environ.setdefault("MUJOCO_GL", "egl")  # Headless rendering; read when MuJoCo is imported.
 

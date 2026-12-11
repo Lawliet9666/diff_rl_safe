@@ -135,6 +135,19 @@ with the launcher's default of 16 environments the environment alone limits trai
 150 steps per second, where the analytic humanoid trains at about 1,100.
 Evaluation steps all its episodes as one batch.
 
+#### MuJoCo on the Matilda cluster
+
+`scripts/run_matilda.sh` activates the Conda environment named by `DIFFRL_ENV` (default
+`diffrl`), so MuJoCo runs need an environment with MuJoCo MJX, for example `diffrl_mjx`:
+
+```bash
+DIFFRL_ENV=diffrl_mjx bash scripts/run_matilda.sh ppo humanoid env=mujoco_social_nav
+```
+
+JAX 0.5 changed its default random-number generation (`jax_threefry_partitionable`), so the
+same seed gives different crowds under `environment.yml`'s JAX 0.4.35 and the tested MuJoCo
+setup's JAX 0.6.0. Train and evaluate runs you want to compare in the same environment.
+
 ### Methods
 
 | Method / launcher selector                                              | How it works                                                                                                        |

@@ -13,6 +13,8 @@ and BarrierNet+simulation. Methods/robots run sequentially within each job.
 Each job: 1 GPU, 8 CPUs, 64 GB RAM, normal QoS, three-day time limit.
 All RL runs: GNN, 32 environments, batch 4096, 15M steps, 30 humans, W&B online.
 Extra Hydra overrides take precedence. Authenticate W&B before submission.
+DIFFRL_ENV names the Conda environment the jobs activate (default: diffrl), for example
+one with MuJoCo MJX installed for env=mujoco_social_nav.
 HELP
 }
 
@@ -59,7 +61,7 @@ set -eo pipefail
 module load miniconda3/current
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda deactivate
-conda activate diffrl
+conda activate "${DIFFRL_ENV:-diffrl}"
 hash -r
 
 python - <<'CHECK_PYTHON'
