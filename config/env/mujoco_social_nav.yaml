@@ -22,3 +22,6 @@ render:
   # Optional Unitree G1 MJCF for the humanoid (repo-relative or absolute); a simple figure
   # is drawn when the file is missing.
   humanoid_model: data/assets/unitree_g1/g1.xml
+  # Optional Skydio X2 MJCF (MuJoCo Menagerie) drawn for the quadrotor; display only, the physics
+  # stays the reduced model. A simple X-frame is drawn when the file is missing.
+  quadrotor_model: data/assets/skydio_x2/x2.xml

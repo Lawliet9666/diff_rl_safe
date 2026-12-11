@@ -59,6 +59,7 @@ DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mu
 | `env.simulation.humanoid_body` | `g1` | Body of `robot=humanoid` in MuJoCo. `g1`: a walking Unitree G1 that follows the reduced model through a frozen velocity tracker. `reduced`: the reduced model itself, identical to the analytic environment. |
 | `env.simulation.physics_dt` | `null` | Reduced bodies only: upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
 | `env.render.width`, `env.render.height` | `960`, `720` | Size of MuJoCo videos written by `--visualize`. |
+| `env.render.quadrotor_model` | `data/assets/skydio_x2/x2.xml` | Skydio X2 MJCF drawn for the quadrotor (display only); a simple X-frame is drawn if the file is missing. |
 | `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF. Its mesh folder is used to draw the walking G1 (a capsule skeleton is drawn without it); the reduced humanoid is drawn with this model (or a simple figure). |
 | `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
 
@@ -83,9 +84,21 @@ and `eval` reloads them without extra flags.
 With `--visualize`, MuJoCo runs are rendered by MuJoCo as a 3-D replay with a top-down inset
 (headless through EGL on Linux); the analytic environment keeps the 2-D plot. The single and
 double integrator are drawn as a round base, the unicycle as a wheeled base with a heading nose,
-and the quadrotor as an X-frame at its simulated height and attitude. The G1 meshes are
-not shipped with the repository: copy a Unitree G1 MJCF together with its `assets/` folder to
-`data/assets/unitree_g1/`. If MuJoCo cannot open an OpenGL context, the 2-D plot is used.
+and the quadrotor at its simulated height and attitude as the Skydio X2 of MuJoCo Menagerie
+(display only; the physics stays the reduced model) or, without that model, as a simple X-frame.
+The G1 meshes and the Skydio X2 are not shipped with the repository: copy a Unitree G1 MJCF
+together with its `assets/` folder to `data/assets/unitree_g1/`, and fetch the Skydio X2
+(Apache-2.0) with
+
+```bash
+mkdir -p data/assets/skydio_x2/assets
+base=https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/526cc497b73413ecd990200b926be9357c6e6b26/skydio_x2
+for f in x2.xml LICENSE assets/X2_lowpoly.obj assets/X2_lowpoly_texture_SpinningProps_1024.png; do
+  curl -sSfL "$base/$f" -o "data/assets/skydio_x2/$f"
+done
+```
+
+If MuJoCo cannot open an OpenGL context, the 2-D plot is used.
 
 #### Walking humanoid (Unitree G1)
 
@@ -248,6 +261,27 @@ YAML files under `config/` are grouped by purpose:
 | Shared | [config/base.yaml](config/base.yaml) | Random seed, device, W&B, and output settings. |
 | RL entry | [config/config.yaml](config/config.yaml) | Combines robot, environment, controller, policy, and trainer configs. |
 | Controller entry | [config/config_controller.yaml](config/config_controller.yaml) | Combines robot, environment, and controller configs for runs without RL. |
+
+## Proposed future work
+
+**Quadrotor on a real body: Skydio X2 + rate controller.** The same idea as the walking G1,
+for the quadrotor: the reduced model stays the interface, and a real body follows it.
+
+```
+policy / CBF-QP, every env.dt:   action [ω_x, ω_y, ω_z, dT/dt]    (unchanged)
+reduced model:                   T ← T + (dT/dt)·dt                (collective thrust command)
+body-rate controller + mixer:    [ω_cmd, T] → 4 rotor thrusts      (classic control, e.g. a PID rate loop)
+MuJoCo MJX:                      Skydio X2 rigid body (mass, inertia, rotor forces and yaw torques)
+```
+
+- The X2 of MuJoCo Menagerie is a free body of 1.325 kg with four thrust motors (0–13 N each,
+  with yaw torque), so attitude follows from torques and inertia instead of being set directly.
+- Needed: a rate controller and mixer (Menagerie ships none) and its tuning; the X2's mass and
+  rotor limits in place of, or matched to, `config/robot/quadrotor.yaml`; simulator state
+  carried in `JaxSocialNavState.sim` as for the G1; and an outcome for losing control.
+- Expected gap to the reduced model: short lags in body rate and thrust, and saturation of
+  single rotors. As with the G1, the intended use is training on the reduced model and
+  evaluating on the X2 (`env=mujoco_social_nav` in evaluation).
 
 ## Project Structure
 

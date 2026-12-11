@@ -5,10 +5,12 @@ the full robot states the task already records. A walking G1 (env.simulation.hum
 is drawn as the simulated body with its recorded joint angles, one frame per tracker step. The
 reduced humanoid glides in a standing pose. G1 meshes are read from the folder of
 ``env.render.humanoid_model``; without them the walking G1 is a capsule skeleton and the
-reduced humanoid a simple figure. The other robots are drawn as a round mobile base (single and
-double integrator), a wheeled base with a heading nose (unicycle) and an X-frame quadrotor at
-its height and attitude.
+reduced humanoid a simple figure. The quadrotor is drawn at its height and attitude as the
+Skydio X2 of MuJoCo Menagerie when ``env.render.quadrotor_model`` exists (display only: the
+physics stays the reduced model), otherwise as a simple X-frame. The other robots are a round
+mobile base (single and double integrator) and a wheeled base with a heading nose (unicycle).
 """
+import xml.etree.ElementTree as ElementTree
 import atexit
 import math
 from pathlib import Path
@@ -17,7 +19,8 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULTS = dict(width=960, height=720, inset=250, distance=9.0, azimuth=135.0, elevation=-32.0,
-                humanoid_model="data/assets/unitree_g1/g1.xml")
+                humanoid_model="data/assets/unitree_g1/g1.xml",
+                quadrotor_model="data/assets/skydio_x2/x2.xml")
 BANNER = 46
 PEDESTRIAN_HEIGHT = 1.7
 GREY, RED, BLUE, YELLOW = (.62, .64, .68, 1.), (.90, .12, .10, 1.), (.15, .42, .95, 1.), (.96, .80, .12, .85)
@@ -137,15 +140,44 @@ def _quadrotor_frame(spec, mujoco):
     return "figure_root"
 
 
+def _setting_path(settings, name):
+    """A model path from the render settings (repo-relative or absolute), or None."""
+    path = settings.get(name)
+    path = None if not path else Path(str(path))
+    return REPO_ROOT / path if path is not None and not path.is_absolute() else path
+
+
+def _display_only(mujoco, model_path):
+    """An MJCF file as a display model: no options, motors, sensors or keyframes; files from its asset folder."""
+    root = ElementTree.parse(model_path).getroot()
+    for name in ("option", "actuator", "sensor", "keyframe"):
+        for element in root.findall(name):
+            root.remove(element)
+    compiler = root.find("compiler")
+    folder = model_path.parent / (compiler.attrib.pop("assetdir", "") if compiler is not None else "")
+    files = {}
+    for element in root.iter():
+        if element.tag in ("mesh", "texture") and "file" in element.attrib:
+            name = Path(element.get("file")).name
+            files[name] = (folder / element.get("file")).read_bytes()
+            element.set("file", name)
+    for joint in root.iter("freejoint"):
+        joint.set("name", joint.get("name") or "root")
+    return mujoco.MjSpec.from_string(ElementTree.tostring(root, encoding="unicode"), assets=files)
+
+
 def build_scene(cfg, settings):
     """Compile the render-only model. Returns (model, root joint name, robot model description)."""
     import mujoco
 
     spec = mujoco.MjSpec.from_string(_scene_xml(cfg, settings))
-    model_path = settings.get("humanoid_model")
-    model_path = None if not model_path else Path(str(model_path))
-    if model_path is not None and not model_path.is_absolute():
-        model_path = REPO_ROOT / model_path
+    model_path = _setting_path(settings, "humanoid_model")
+    quadrotor_path = _setting_path(settings, "quadrotor_model")
+    if cfg.robot_type == "quadrotor" and quadrotor_path is not None and quadrotor_path.is_file():
+        robot = _display_only(mujoco, quadrotor_path)
+        root = next(joint.name for joint in robot.joints if joint.type == mujoco.mjtJoint.mjJNT_FREE)
+        spec.attach(robot, frame=spec.worldbody.add_frame(), prefix="robot/")
+        return spec.compile(), f"robot/{root}", str(quadrotor_path)
     if cfg.robot_sim is not None:
         robot, description = _walking_g1(mujoco, model_path)
         root = next(joint.name for joint in robot.joints
@@ -181,6 +213,8 @@ class SceneRenderer:
         self.model, self.root_joint, self.robot_model = build_scene(cfg, settings)
         self.data = mujoco.MjData(self.model)
         self.root = int(self.model.joint(self.root_joint).qposadr[0])
+        # Centre of mass in the root body's frame: recorded positions are centres of mass.
+        self.center_of_mass = self.model.body_ipos[self.model.jnt_bodyid[self.model.joint(self.root_joint).id]].copy()
         for index in range(self.model.njnt):
             name = self.model.joint(index).name
             for suffix, angle in G1_POSE.items():
@@ -333,10 +367,13 @@ def render_frame(env_cfg, state, status="", size=None, robot_traj=None, qp_viz=N
     humans = np.asarray(state.human_positions)[0]
     trajectory = pose[None, :2] if robot_traj is None else np.asarray(robot_traj)
     label, body = robot_type or env_cfg.robot_type, None
+    renderer = _renderer(env_cfg)
     if env_cfg.robot_type == "quadrotor":  # [p(3), v(3), R(9), thrust]: drawn at its height and attitude
+        rotation = np.asarray(robot_state[6:15], np.float64)
         quat = np.zeros(4)
-        mujoco_module().mju_mat2Quat(quat, np.asarray(robot_state[6:15], np.float64))
-        body = np.concatenate([robot_state[:3], quat])
+        mujoco_module().mju_mat2Quat(quat, rotation)
+        origin = np.asarray(robot_state[:3], np.float64) - rotation.reshape(3, 3) @ renderer.center_of_mass
+        body = np.concatenate([origin, quat])
     if env_cfg.robot_sim is not None:
         label, body = f"{label} (walking G1)", np.asarray(state.sim.qpos)[0]
         if subframe is not None:
@@ -347,7 +384,6 @@ def render_frame(env_cfg, state, status="", size=None, robot_traj=None, qp_viz=N
             trajectory = np.concatenate([trajectory[:-1], body[None, :2]])
             status = status if fraction == 1 else "running"  # The outcome belongs to the end of the step.
     selected = () if qp_viz is None else np.asarray(qp_viz.get("topk_ids", ()))
-    renderer = _renderer(env_cfg)
     lines = [f"MuJoCo MJX | {label} | t = {step * float(env_cfg.dt):.2f} s | {status or 'running'}",
              "red: pedestrians in the safety QP | blue: robot footprint and path | yellow: goal"]
     return renderer.frame(pose, humans, np.asarray(state.human_mask)[0],
