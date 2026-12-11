@@ -9,7 +9,7 @@ mujoco = pytest.importorskip("mujoco.mjx", reason="env=mujoco_social_nav needs M
 
 MUJOCO = ("robot=humanoid", "env.humans.num_humans=6", "env=mujoco_social_nav",
           "env.simulation.humanoid_body=reduced")  # The walking G1's videos: test_mjx_walking_g1.py.
-G1 = ROOT / "data" / "assets" / "unitree_g1" / "g1.xml"
+G1 = ROOT / "assets" / "unitree_g1" / "g1.xml"
 
 
 def scene(*overrides):
@@ -25,19 +25,19 @@ def test_scene_compiles_with_a_simple_figure_when_the_g1_model_is_missing():
     assert model.nmocap == 6 + 2  # pedestrians, goal and robot footprint
 
 
-@pytest.mark.skipif(not G1.is_file(), reason="Unitree G1 model not installed under data/assets")
+@pytest.mark.skipif(not G1.is_file(), reason="Unitree G1 model not found under assets/")
 def test_scene_uses_the_g1_model_when_present():
     model, root, description = scene()
     assert description == str(G1) and model.nmesh > 0 and root.startswith("robot/")
 
 
-X2 = ROOT / "data" / "assets" / "skydio_x2" / "x2.xml"
+X2 = ROOT / "assets" / "skydio_x2" / "x2.xml"
 
 
-TIAGO = ROOT / "data" / "assets" / "pal_tiago" / "tiago.xml"
+TIAGO = ROOT / "assets" / "pal_tiago" / "tiago.xml"
 
 
-@pytest.mark.skipif(not TIAGO.is_file(), reason="PAL TIAGo model not installed under data/assets")
+@pytest.mark.skipif(not TIAGO.is_file(), reason="PAL TIAGo model not found under assets/")
 def test_unicycle_is_drawn_as_tiago_in_its_home_pose():
     from env.mjx_env.mjx_render import SceneRenderer, build_scene, DEFAULTS
 
@@ -56,7 +56,7 @@ def test_unicycle_is_drawn_as_tiago_in_its_home_pose():
         renderer.close()
 
 
-@pytest.mark.skipif(not X2.is_file(), reason="Skydio X2 model not installed under data/assets")
+@pytest.mark.skipif(not X2.is_file(), reason="Skydio X2 model not found under assets/")
 def test_quadrotor_is_drawn_as_the_skydio_x2_at_its_centre_of_mass():
     from env.mjx_env.mjx_render import SceneRenderer
 

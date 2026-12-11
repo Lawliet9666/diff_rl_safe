@@ -9,7 +9,7 @@ saturates at the range the tracker was trained on.
 
 Rates: navigation action every env.dt -> tracker at 50 Hz -> joint PD and physics at 500 Hz.
 The model, PD gains and tracker weights come from DODGER (arXiv 2609.38873); see
-assets/g1/NOTICE.md. The tracker constants below are part of the trained policy.
+assets/unitree_g1/NOTICE.md. The tracker constants below are part of the trained policy.
 """
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -23,7 +23,7 @@ from env.obstacle.obstacle import outer_motion_bounds
 
 from .mjx_physics import quat_to_mat as rotation_matrix
 
-ASSETS = Path(__file__).resolve().parent / "assets" / "g1"
+ASSETS = Path(__file__).resolve().parents[2] / "assets" / "unitree_g1"
 MODEL_XML = ASSETS / "g1_mjx_feetonly.xml"
 TRACKER_WEIGHTS = ASSETS / "velocity_tracker.npz"
 

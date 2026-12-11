@@ -9,7 +9,7 @@ from conftest import ROOT, build_env, compose_config
 mujoco = pytest.importorskip("mujoco.mjx", reason="env=mujoco_social_nav needs MuJoCo MJX") and pytest.importorskip("mujoco")
 
 WALKING = ("robot=humanoid", "env.humans.num_humans=6", "env=mujoco_social_nav")
-MESHES = ROOT / "data" / "assets" / "unitree_g1" / "g1.xml"
+MESHES = ROOT / "assets" / "unitree_g1" / "g1.xml"
 
 
 @pytest.fixture(scope="module")
@@ -153,7 +153,7 @@ def test_differentiable_simulation_loss_is_rejected():
 @pytest.mark.parametrize("meshes", [True, False])
 def test_video_shows_the_simulated_body_at_the_tracker_rate(walking, meshes):
     if meshes and not MESHES.is_file():
-        pytest.skip("Unitree G1 meshes not installed under data/assets")
+        pytest.skip("Unitree G1 meshes not found under assets/")
     try:  # Offscreen OpenGL is a property of the machine, not of this code.
         mujoco.Renderer(mujoco.MjModel.from_xml_string("<mujoco><worldbody/></mujoco>"), 8, 8).close()
     except Exception as error:  # noqa: BLE001

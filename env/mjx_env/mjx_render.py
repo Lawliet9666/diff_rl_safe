@@ -21,9 +21,9 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULTS = dict(width=960, height=720, inset=250, distance=9.0, azimuth=135.0, elevation=-32.0,
-                humanoid_model="data/assets/unitree_g1/g1.xml",
-                quadrotor_model="data/assets/skydio_x2/x2.xml",
-                unicycle_model="data/assets/pal_tiago/tiago.xml")
+                humanoid_model="assets/unitree_g1/g1.xml",
+                quadrotor_model="assets/skydio_x2/x2.xml",
+                unicycle_model="assets/pal_tiago/tiago.xml")
 BANNER = 46
 PEDESTRIAN_HEIGHT = 1.7
 GREY, RED, BLUE, YELLOW = (.62, .64, .68, 1.), (.90, .12, .10, 1.), (.15, .42, .95, 1.), (.96, .80, .12, .85)

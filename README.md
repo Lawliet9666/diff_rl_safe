@@ -59,9 +59,9 @@ DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mu
 | `env.simulation.humanoid_body` | `g1` | Body of `robot=humanoid` in MuJoCo. `g1`: a walking Unitree G1 that follows the reduced model through a frozen velocity tracker. `reduced`: the reduced model itself, identical to the analytic environment. |
 | `env.simulation.physics_dt` | `null` | Reduced bodies only: upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
 | `env.render.width`, `env.render.height` | `960`, `720` | Size of MuJoCo videos written by `--visualize`. |
-| `env.render.unicycle_model` | `data/assets/pal_tiago/tiago.xml` | PAL TIAGo MJCF drawn for the unicycle (display only); a simple wheeled base is drawn if the file is missing. |
-| `env.render.quadrotor_model` | `data/assets/skydio_x2/x2.xml` | Skydio X2 MJCF drawn for the quadrotor (display only); a simple X-frame is drawn if the file is missing. |
-| `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF. Its mesh folder is used to draw the walking G1 (a capsule skeleton is drawn without it); the reduced humanoid is drawn with this model (or a simple figure). |
+| `env.render.unicycle_model` | `assets/pal_tiago/tiago.xml` | PAL TIAGo MJCF drawn for the unicycle (display only); a simple wheeled base is drawn if the file is missing. |
+| `env.render.quadrotor_model` | `assets/skydio_x2/x2.xml` | Skydio X2 MJCF drawn for the quadrotor (display only); a simple X-frame is drawn if the file is missing. |
+| `env.render.humanoid_model` | `assets/unitree_g1/g1.xml` | Unitree G1 MJCF. Its mesh folder is used to draw the walking G1 (a capsule skeleton is drawn without it); the reduced humanoid is drawn with this model (or a simple figure). |
 | `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
 
 All five robots run in MuJoCo MJX. Except for the walking G1, each is the same reduced model
@@ -88,20 +88,7 @@ from MuJoCo Menagerie models where available, for display only (the physics stay
 model): the unicycle as PAL TIAGo, a differential-drive robot, in its home pose; the quadrotor as
 the Skydio X2 at its simulated height and attitude. Without those files the unicycle is a wheeled
 base with a heading nose and the quadrotor a simple X-frame. The single and double integrator
-are a round base. The G1 meshes, TIAGo and the Skydio X2 are not shipped with the repository:
-copy a Unitree G1 MJCF together with its `assets/` folder to `data/assets/unitree_g1/`, and fetch
-TIAGo and the Skydio X2 (both Apache-2.0, pinned Menagerie commit) with
-
-```bash
-sha=526cc497b73413ecd990200b926be9357c6e6b26
-for robot in skydio_x2 pal_tiago; do
-  gh api "repos/google-deepmind/mujoco_menagerie/git/trees/$sha?recursive=1" --jq '.tree[] | select(.type=="blob") | .path' \
-    | grep -E "^$robot/((x2|tiago)\.xml|LICENSE|assets/.*)$" | while read -r path; do
-      mkdir -p "data/assets/$(dirname "$path")"
-      curl -sSfL "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/$sha/$path" -o "data/assets/$path"
-    done
-done
-```
+are a round base. All robot models are in [`assets/`](assets/README.md), with their sources and licences.
 
 If MuJoCo cannot open an OpenGL context, the 2-D plot is used.
 
@@ -134,7 +121,7 @@ joint PD and MuJoCo MJX physics, 500 Hz
   the walking G1; use `env.simulation.humanoid_body=reduced` for it.
 - Videos show the simulated joints at 50 frames per second.
 - The model and the tracker weights come from DODGER (arXiv 2609.38873); see
-  [`env/mjx_env/assets/g1/NOTICE.md`](env/mjx_env/assets/g1/NOTICE.md).
+  [`assets/unitree_g1/NOTICE.md`](assets/unitree_g1/NOTICE.md).
 
 Speed: one control step is 50 physics steps with contacts. Measured with 64-bit floats on one
 RTX 6000 Ada, environment step only:
@@ -307,6 +294,7 @@ MuJoCo MJX:               TIAGo base with wheel velocity actuators, casters, whe
 
 ```text
 diff_rl_safe/
+├── assets/             # Robot models: Unitree G1 + velocity tracker, PAL TIAGo, Skydio X2
 ├── config/             # Experiment settings and robot limits
 ├── controller/         # CBF controller and fixed safety filter
 ├── env/                # Robot dynamics (analytic, MuJoCo MJX, walking G1), crowds, rewards, rendering
