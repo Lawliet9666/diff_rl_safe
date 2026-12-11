@@ -3,6 +3,7 @@
 from pathlib import Path
 from dataclasses import asdict
 import argparse
+import copy
 import json
 import math
 import os
@@ -422,12 +423,47 @@ def evaluate_controller(config, output, *, visualize=False, seeds=None, episodes
     return results[0] if len(results) == 1 else results
 
 
+def evaluation_config(config, env=None, overrides=()):
+    """The run's saved configuration, optionally evaluated in another environment.
+
+    env names a file in config/env; its own settings (not those it inherits through
+    `defaults`) replace the run's, so the run's task settings are kept. For example
+    env=mujoco_social_nav evaluates a run trained on the analytic model with MuJoCo physics
+    (the walking G1 for the humanoid). overrides are KEY=VALUE pairs applied last.
+    Returns (config, label), where label names the changed evaluation (None if unchanged).
+    """
+    labels = []
+    config = copy.deepcopy(config)
+    OmegaConf.set_struct(config, False)  # New keys such as env.simulation are allowed.
+    if env:
+        path = Path(__file__).resolve().parents[1] / "config" / "env" / f"{env}.yaml"
+        if not path.is_file():
+            raise FileNotFoundError(f"--env {env}: no {path}")
+        settings = OmegaConf.load(path)
+        settings.pop("defaults", None)
+        config = OmegaConf.merge(config, {"env": settings})
+        labels.append(str(env))
+    if overrides:
+        for override in overrides:
+            if "=" not in override:
+                raise ValueError(f"--set expects KEY=VALUE, got {override!r}")
+        config = OmegaConf.merge(config, OmegaConf.from_dotlist(list(overrides)))
+        labels.append("_".join(override.replace("=", "-") for override in overrides))
+    return config, ("__".join(labels).replace("/", "-") if labels else None)
+
+
 class Evaluator:
-    def __init__(self, save_dir, visualize=False, device=None, seeds=None, episodes=None):
+    def __init__(self, save_dir, visualize=False, device=None, seeds=None, episodes=None, env=None, overrides=()):
         self.save_dir = Path(save_dir)
         self.visualize = bool(visualize)
         self.seeds = seeds
-        self.config = OmegaConf.load(self.save_dir / "config.yaml")
+        self.config, label = evaluation_config(OmegaConf.load(self.save_dir / "config.yaml"), env, overrides)
+        # Evaluations in a changed environment are written next to, not over, the run's own results.
+        self.output_dir = self.save_dir if label is None else self.save_dir / f"eval_{label}"
+        if label is not None:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            OmegaConf.save(self.config, self.output_dir / "config.yaml")
+            print(f"Evaluating in a changed environment ({label}); results in {self.output_dir}", flush=True)
         self.is_controller = "controller" in self.config and "model" not in self.config
         if not self.is_controller and "cbf_rl" not in self.config.trainer:
             # Older checkpoints identified CBF-RL by a positive filter reward weight.
@@ -467,7 +503,7 @@ class Evaluator:
             robot_kwargs["control_dt"] = env_cfg.dt
         hparams = module.hparams_from_config(self.config.model, self.config.model.critic,
                                              act_dim=robot.control_dim, **robot_kwargs)
-        video_dir = self.save_dir/f"visualize_{checkpoint.stem}" if self.visualize else None
+        video_dir = self.output_dir/f"visualize_{checkpoint.stem}" if self.visualize else None
         return evaluate_env(env, params, hparams, env_cfg, module,
                             episodes=self.episodes, seeds=self.seeds, video_dir=video_dir,
                             safety_filter=make_safety_filter(self.config, env_cfg, evaluation=True))
@@ -476,7 +512,7 @@ class Evaluator:
         if self.is_controller:
             if checkpoint is not None:
                 raise ValueError("CBF-QP controller evaluation does not use a checkpoint")
-            return evaluate_controller(self.config, self.save_dir, visualize=self.visualize,
+            return evaluate_controller(self.config, self.output_dir, visualize=self.visualize,
                                        seeds=self.seeds, episodes=self.episodes)
         paths = [Path(checkpoint)] if checkpoint else sorted(
             self.save_dir.glob("ckpt_*.pkl"), key=lambda path: int(path.stem.split("_")[-1]))
@@ -494,7 +530,7 @@ class Evaluator:
             values = [metrics[key] for metrics in results.values() if metrics[key] is not None]
             aggregate[f"mean_{key}"] = float(np.mean(values)) if values else None
         results["aggregate"] = aggregate
-        output = self.save_dir / "eval_results.json"
+        output = self.output_dir / "eval_results.json"
         output.write_text(json.dumps(results, indent=2) + "\n")
         print(f"Results: {output}")
         return results
@@ -508,6 +544,11 @@ if __name__ == "__main__":
     parser.add_argument("--episodes", type=int, default=None, help="Episodes per base seed; default 50 for RL, 1 for controller")
     parser.add_argument("--device", choices=["cpu", "cuda", "auto"])
     parser.add_argument("--visualize", action="store_true", help="Render evaluation episodes as MP4 videos")
+    parser.add_argument("--env", default="", help="Evaluate in another environment from config/env, e.g. "
+                        "mujoco_social_nav (the walking G1 for the humanoid); the run's task settings are kept")
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                        help="Change a saved setting for this evaluation, e.g. env.safety_margin=0.08; repeatable")
     args = parser.parse_args()
     seeds = [int(seed.strip()) for seed in args.seeds.split(",") if seed.strip()] if args.seeds else None
-    Evaluator(args.save_dir, args.visualize, args.device, seeds, args.episodes).eval_all_ckpts(args.checkpoint or None)
+    Evaluator(args.save_dir, args.visualize, args.device, seeds, args.episodes,
+              env=args.env or None, overrides=args.set).eval_all_ckpts(args.checkpoint or None)

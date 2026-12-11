@@ -160,7 +160,16 @@ GNN is the default.
 RUN_DIR="outputs/crowd_dyn_var_num_env/runs/<run>"
 bash scripts/run_local.sh eval "$RUN_DIR" --device cpu \
   --checkpoint "$RUN_DIR/ckpt_<step>.pkl" --seeds 100,200 --episodes 50 --visualize
+
+# The same run on the walking G1 (MuJoCo), with a larger safety margin
+DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh eval "$RUN_DIR" --device cpu \
+  --env mujoco_social_nav --set env.safety_margin=0.08 --seeds 100 --episodes 50 --visualize
 ```
+
+`--env` evaluates a run in another environment from `config/env`; the run's task settings
+(crowd, workspace, episode length, robot limits) are kept. `--set KEY=VALUE` changes one saved
+setting for the evaluation. Such evaluations are written to `RUN_DIR/eval_<env>__<settings>/`,
+next to the run's own results.
 
 ## Parameters
 
@@ -188,6 +197,8 @@ Defaults below are for `scripts/run_local.sh`. Append Hydra overrides as `key=va
 | `--episodes` | RL: `50`; CBF: `1` | Episodes per base seed. |
 | `--checkpoint` | All saved checkpoints | Evaluate one specified RL checkpoint. |
 | `--visualize` | Off | Save evaluation videos. |
+| `--env` | The run's environment | Evaluate in another environment, e.g. `mujoco_social_nav`. |
+| `--set` | None | `KEY=VALUE` change to the saved configuration for this evaluation; repeatable. |
 
 For example, change the crowd size and training budget:
 
