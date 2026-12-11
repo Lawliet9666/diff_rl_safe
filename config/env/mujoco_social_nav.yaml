@@ -6,8 +6,13 @@ defaults:
 scenario: mujoco_social_nav  # This environment's name; selecting it selects MuJoCo MJX robot physics.
 
 simulation:
-  # Upper bound on the MuJoCo timestep [s]; env.dt stays the policy/controller period.
-  # null: robot.max_integration_dt, i.e. the same substeps as the analytic model.
+  # Body of robot=humanoid.
+  # g1: a walking Unitree G1. The action [af, al, yaw rate] is integrated to a velocity command
+  #     that a frozen velocity tracker follows (tracker 50 Hz, physics 500 Hz); the robot can fall.
+  # reduced: the reduced model itself, identical to the analytic environment.
+  humanoid_body: g1
+  # Reduced bodies only: upper bound on the MuJoCo timestep [s]; env.dt stays the policy/controller
+  # period. null: robot.max_integration_dt, i.e. the same substeps as the analytic model.
   physics_dt: null
 
 render:

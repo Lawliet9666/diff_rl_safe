@@ -15,7 +15,8 @@ Defaults: CPU, 4 threads, 4 environments, batch 1024; CUDA uses 8 threads,
 16 environments and batch 4096. RL targets 15M steps, 30 humans and W&B online.
 An active diffrl environment is respected; otherwise the installed Micromamba diffrl is selected.
 DIFFRL_ENV names another Micromamba environment, for example one with MuJoCo MJX installed.
-Append env=mujoco_social_nav to advance the robot with MuJoCo MJX (default: analytic model).
+Append env=mujoco_social_nav to advance the robot with MuJoCo MJX (default: analytic model);
+the humanoid is then a walking Unitree G1 (env.simulation.humanoid_body=reduced turns that off).
 CPU_THREADS sets thread limits, not CPU affinity. --gpu sets visibility only;
 omit it under Slurm to preserve the allocated GPU. Extra overrides take precedence.
 RUN_NAME is a prefix; each run appends method, robot and a timestamp.

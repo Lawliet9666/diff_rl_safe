@@ -12,13 +12,16 @@ from conftest import ROBOTS, build_env, rollout
 
 REFERENCE = Path(__file__).parent / "data" / "analytic_reference.npz"
 OVERRIDES = ("env.humans.num_humans=6",)
+# Limits the reference was recorded with: the humanoid's yaw-rate limit was 1.57 rad/s before it
+# was set to the G1 velocity tracker's 1.0 rad/s.
+RECORDED = {"humanoid": ("robot.omega_max=1.57",)}
 # Robot quantities do not depend on the crowd; crowd-dependent ones are float32 and get a looser bound.
 TOLERANCE = dict(robot_state=1e-6, robot_vel=1e-6, robot_action=1e-6, human_positions=1e-4,
                  observation=1e-4, reward=1e-5, done=0., physical_state_limit=0.)
 
 
 def record(robot_type):
-    _, robot, env, env_cfg = build_env(f"robot={robot_type}", *OVERRIDES)
+    _, robot, env, env_cfg = build_env(f"robot={robot_type}", *OVERRIDES, *RECORDED.get(robot_type, ()))
     return rollout(env, env_cfg, robot)
 
 

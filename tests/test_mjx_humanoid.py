@@ -1,4 +1,7 @@
-"""env=mujoco_social_nav: the humanoid advanced by MuJoCo MJX must behave like the analytic model."""
+"""env=mujoco_social_nav with the reduced humanoid body: MuJoCo MJX must behave like the analytic model.
+
+The default humanoid body, the walking G1, is covered by test_mjx_walking_g1.py.
+"""
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -10,7 +13,7 @@ from conftest import build_env, compose_config, rollout
 pytest.importorskip("mujoco.mjx", reason="env=mujoco_social_nav needs MuJoCo MJX")
 
 ANALYTIC = ("robot=humanoid", "env.humans.num_humans=6")
-MUJOCO = (*ANALYTIC, "env=mujoco_social_nav")
+MUJOCO = (*ANALYTIC, "env=mujoco_social_nav", "env.simulation.humanoid_body=reduced")
 
 
 def random_states(robot, batch, seed):
@@ -39,7 +42,7 @@ def test_environment_name_selects_mujoco_and_keeps_the_task():
     analytic, mujoco = (OmegaConf.to_container(config.env, resolve=True) for config in configs)
     assert "backend" not in mujoco
     assert (analytic.pop("scenario"), mujoco.pop("scenario")) == ("crowd_dyn_var_num_env", "mujoco_social_nav")
-    assert mujoco.pop("simulation") == {"physics_dt": None}
+    assert mujoco.pop("simulation") == {"humanoid_body": "reduced", "physics_dt": None}
     assert set(mujoco.pop("render")) == {"width", "height", "humanoid_model"}
     assert mujoco == analytic
 

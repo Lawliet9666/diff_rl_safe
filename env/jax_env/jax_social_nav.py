@@ -17,7 +17,7 @@ from env.obstacle.obstacle import (
     workspace_center_radii,
 )
 from env.robots import Robot, angle_normalize, make_robot
-from env import MUJOCO_SCENARIO, env_backend, episode_outcomes, finish_qp_failure
+from env import MUJOCO_SCENARIO, env_backend, episode_outcomes, finish_qp_failure, robot_body
 
 
 def analytic_robot_step(cfg, x, u):
@@ -40,13 +40,20 @@ def analytic_robot_step(cfg, x, u):
     return x, velocity[-1], applied[-1], ~jnp.all(valid)
 
 
-def make_robot_step(backend, robot, dt, integration_steps):
-    """Return the robot step: analytic model ("jax") or MuJoCo MJX ("mjx", env=mujoco_social_nav)."""
+def make_robot_step(backend, robot, dt, integration_steps, body="reduced"):
+    """Return (robot_step, robot_sim): analytic model ("jax") or MuJoCo MJX ("mjx", env=mujoco_social_nav).
+
+    robot_sim is None for the reduced models. For a whole body (body="g1", the walking
+    humanoid) it builds the simulator state carried in JaxSocialNavState.sim, and the step is
+    robot_step(cfg, x, u, sim) -> (the four values above, next sim, fell).
+    """
     if backend == "jax":
-        return analytic_robot_step
+        return analytic_robot_step, None
     if backend == "mjx":
-        from env.mjx_env import make_mjx_robot_step
-        return make_mjx_robot_step(robot, dt / integration_steps, integration_steps)
+        from env import mjx_env
+        if body == "g1":
+            return mjx_env.make_walking_g1(robot, dt)
+        return mjx_env.make_mjx_robot_step(robot, dt / integration_steps, integration_steps), None
     raise ValueError(f"unsupported robot step {backend!r} for the JAX SocialNav task; use jax or mjx")
 
 
@@ -97,6 +104,7 @@ class JaxSocialNavConfig(NamedTuple):
     integration_steps: int
     state_tolerance: float
     robot_step: object = analytic_robot_step
+    robot_sim: object = None  # Whole-body robots: reduced state -> simulator state (see make_robot_step).
     render: object = None  # MuJoCo video settings (env=mujoco_social_nav); None: 2-D plot.
 
     @property
@@ -121,6 +129,7 @@ class JaxSocialNavState(NamedTuple):
     prev_dist_to_goal: jnp.ndarray
     episode_returns: jnp.ndarray
     episode_lengths: jnp.ndarray
+    sim: object = ()  # Simulator state of a whole-body robot (walking G1); empty otherwise.
 
 
 class JaxSocialNav:
@@ -194,13 +203,22 @@ class JaxSocialNav:
             if not math.isfinite(max_dt) or max_dt <= 0:
                 raise ValueError("env.simulation.physics_dt must be null or positive")
         integration_steps = max(1, math.ceil(dt/max_dt))
+        body = robot_body(config)
+        if body == "g1":
+            from env.mjx_env.g1_walking import PHYSICS_DT
+            if physics_dt is not None:
+                raise ValueError(f"env.simulation.physics_dt sets the reduced body's timestep; the walking G1 "
+                                 f"runs at {PHYSICS_DT} s (leave it null or set env.simulation.humanoid_body=reduced)")
+            integration_steps = round(dt / PHYSICS_DT)
+        robot_step, robot_sim = make_robot_step(backend, robot, dt, integration_steps, body)
         render = None
         if backend == "mjx":
             render = {str(name): value for name, value in dict(get(env_cfg, "render", None) or {}).items()}
         return JaxSocialNavConfig(
             dt=dt,
             integration_steps=integration_steps,
-            robot_step=make_robot_step(backend, robot, dt, integration_steps),
+            robot_step=robot_step,
+            robot_sim=robot_sim,
             render=render,
             state_tolerance=state_tolerance,
             max_steps=int(env_cfg.max_steps),
@@ -260,9 +278,15 @@ class JaxSocialNav:
         cfg, rng = env_cfg, key
         if qp_failure is not None:
             action = jnp.where(jnp.asarray(qp_failure)[:, None], 0., action)
-        next_robot_state, robot_vel, robot_action, physical_state_limit = jax.vmap(
-            lambda x, u: cfg.robot_step(cfg, x, u))(state.robot_state, action)
-        moved_state = state._replace(robot_state=next_robot_state, robot_vel=robot_vel, robot_action=robot_action)
+        if cfg.robot_sim is None:
+            next_robot_state, robot_vel, robot_action, physical_state_limit = jax.vmap(
+                lambda x, u: cfg.robot_step(cfg, x, u))(state.robot_state, action)
+            sim, fell = state.sim, None
+        else:  # Whole-body robot: the step also advances its simulator state and reports a fall.
+            next_robot_state, robot_vel, robot_action, physical_state_limit, sim, fell = jax.vmap(
+                lambda x, u, sim: cfg.robot_step(cfg, x, u, sim))(state.robot_state, action, state.sim)
+        moved_state = state._replace(robot_state=next_robot_state, robot_vel=robot_vel,
+                                     robot_action=robot_action, sim=sim)
         moved_state = advance_obstacles(cfg, moved_state, rng)
         bounded_state = self._clip_robot_to_outer_bounds(cfg, moved_state)
         dist_to_goal, min_clearance = self.compute_distances(cfg, bounded_state)
@@ -279,13 +303,14 @@ class JaxSocialNav:
             )
             omega_denom = jnp.maximum(jnp.asarray(omega_max, dtype=jnp.float32), 1.0e-6)
             omega_delta_penalty = cfg.omega_delta_factor * jnp.square(omega_delta / omega_denom)
-        reward, done, success, collision, timeout, next_step, boundary_violation = self.reward_done(
+        reward, done, success, collision, timeout, fall, next_step, boundary_violation = self.reward_done(
             cfg,
             bounded_state,
             dist_to_goal,
             min_clearance,
             reward_motion,
             omega_delta_penalty,
+            fell,
         )
         completed_returns = bounded_state.episode_returns + reward
         completed_lengths = bounded_state.episode_lengths + 1
@@ -312,6 +337,8 @@ class JaxSocialNav:
             "episode_return": completed_returns.astype(jnp.float32),
             "episode_length": completed_lengths.astype(jnp.float32),
         }
+        if fell is not None:
+            metrics["fall"] = fall.astype(jnp.float32)
         if qp_failure is not None:
             # Failed solves end at the current state, before advancing the robot/crowd.
             current_goal_distance, current_clearance = self.compute_distances(cfg, state)
@@ -366,13 +393,15 @@ class JaxSocialNav:
         return jnp.maximum(jnp.max(violations, axis=1), 0.0).astype(jnp.float32)
 
     def navigation_done(self, cfg: JaxSocialNavConfig, state: JaxSocialNavState,
-                        dist_to_goal, min_clearance):
+                        dist_to_goal, min_clearance, fell=None):
+        """Episode end and its outcome: collision, fall (whole-body robots), goal, then timeout."""
         next_step = state.step_count + 1
         collision = min_clearance < 0.0
+        fall = jnp.zeros_like(collision) if fell is None else fell & ~collision
         reached_goal = dist_to_goal < cfg.goal_tolerance
-        done = collision | reached_goal | (next_step >= cfg.max_steps)
-        success, collision, timeout, _ = episode_outcomes(done, reached_goal, collision)
-        return (done, success, collision, timeout, next_step,
+        done = collision | fall | reached_goal | (next_step >= cfg.max_steps)
+        success, collision, timeout, _ = episode_outcomes(done & ~fall, reached_goal, collision)
+        return (done, success, collision, timeout, fall, next_step,
                 self.robot_boundary_violation(cfg, state))
 
     def reward_done(self,
@@ -382,11 +411,12 @@ class JaxSocialNav:
         min_clearance,
         reward_motion,
         omega_delta_penalty,
+        fell=None,
     ):
-        done, success, collision, timeout, next_step, boundary_violation = self.navigation_done(
-            cfg, state, dist_to_goal, min_clearance)
-        discomfort = (min_clearance < cfg.discomfort_dist) & ~(collision | success | timeout)
-        potential = ~(collision | success | timeout | discomfort)
+        done, success, collision, timeout, fall, next_step, boundary_violation = self.navigation_done(
+            cfg, state, dist_to_goal, min_clearance, fell)
+        discomfort = (min_clearance < cfg.discomfort_dist) & ~(collision | success | timeout | fall)
+        potential = ~(collision | success | timeout | discomfort | fall)
 
         potential_reward = cfg.potential_factor * (state.prev_dist_to_goal - dist_to_goal)
         potential_reward = jnp.clip(
@@ -394,7 +424,7 @@ class JaxSocialNav:
             -cfg.dt * cfg.progress_speed_scale * cfg.potential_factor,
             cfg.dt * cfg.progress_speed_scale * cfg.potential_factor,
         )
-        reward = jnp.where(collision, cfg.collision_penalty, 0.0)
+        reward = jnp.where(collision | fall, cfg.collision_penalty, 0.0)  # A fall costs as much as a collision.
         reward = jnp.where(success, cfg.success_reward, reward)
         reward = jnp.where(timeout, 0.0, reward)
         reward = jnp.where(discomfort, (min_clearance - cfg.discomfort_dist) * cfg.discomfort_penalty_factor * cfg.dt, reward)
@@ -412,7 +442,7 @@ class JaxSocialNav:
             - boundary_penalty
             - omega_delta_penalty
         ) / 10.0
-        return reward, done, success, collision, timeout, next_step, boundary_violation
+        return reward, done, success, collision, timeout, fall, next_step, boundary_violation
 
     def _workspace_rectangle_samples(self, cfg: JaxSocialNavConfig, rng, shape):
         unit = jax.random.uniform(rng, shape, minval=0.0, maxval=1.0, dtype=jnp.float32)
@@ -551,4 +581,5 @@ class JaxSocialNav:
             prev_dist_to_goal=prev_dist.astype(jnp.float32),
             episode_returns=jnp.asarray(0.0, dtype=jnp.float32),
             episode_lengths=jnp.asarray(0, dtype=jnp.int32),
+            sim=() if cfg.robot_sim is None else cfg.robot_sim(robot_state),
         )

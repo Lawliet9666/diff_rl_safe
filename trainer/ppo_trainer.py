@@ -29,7 +29,7 @@ from trainer.ppo_core import (
     make_ppo_update_fn,
     tree_all_finite,
 )
-from env import env_backend, make_env
+from env import env_backend, make_env, robot_body
 from controller import make_safety_filter
 from trainer.evaluation import evaluate_env
 from trainer.ppo_rollout import make_rollout_collector
@@ -129,7 +129,7 @@ class PPOTrainer:
             if trainer.cbf_rl.enabled:
                 run_name += "-cbfrl"
         if env_backend(self.config) == "mjx":
-            run_name += "-mjx"
+            run_name += "-mjx-g1" if robot_body(self.config) == "g1" else "-mjx"
         run_name += "-braxppo"
         lr_schedule = str(getattr(trainer, "learning_rate_schedule", "linear")).strip().lower()
         if lr_schedule == "adaptive_kl":
@@ -438,6 +438,7 @@ class PPOTrainer:
             "success_count": batch["train_success_count"],
             "collision_count": batch["train_collision_count"],
             "timeout_count": batch["train_timeout_count"],
+            **({"fall_count": batch["train_fall_count"]} if "train_fall_count" in batch else {}),
             "min_clearance": batch["jax_env_min_clearance"],
             "boundary_violation_mean": batch["boundary_violation_mean"],
             "boundary_violation_max": batch["boundary_violation_max"],
@@ -473,6 +474,8 @@ class PPOTrainer:
             "robot_omega_delta_penalty_mean": float(summary["robot_omega_delta_penalty_mean"]),
         }
         metrics.update({key: float(value) for key, value in summary.items() if key.startswith(("control/", "filter/", "cbf_rl/"))})
+        if "fall_count" in summary:
+            metrics["fall_count"] = int(summary["fall_count"])
         if "qp_slack_sum" in summary:
             metrics.update({
                 "qp_slack_mean": PPOTrainer._summary_mean(summary, "qp_slack"),
@@ -612,6 +615,8 @@ class PPOTrainer:
             log_dict["train/collision_rate"] = float(train_metrics["collision_count"] / completed)
             log_dict["train/timeout_rate"] = float(train_metrics["timeout_count"] / completed)
             log_dict["train/qp_failure_rate"] = float(train_metrics["qp_failure_count"] / completed)
+            if "fall_count" in train_metrics:
+                log_dict["train/fall_rate"] = float(train_metrics["fall_count"] / completed)
         if eval_metrics is not None:
             log_dict["charts/eval_return_mean"] = eval_metrics["mean_return"]
             log_dict["charts/eval_return_std"] = eval_metrics["std_return"]
@@ -619,6 +624,8 @@ class PPOTrainer:
             log_dict["charts/eval_collision_rate"] = eval_metrics["collision_rate"]
             log_dict["charts/eval_timeout_rate"] = eval_metrics["timeout_rate"]
             log_dict["charts/eval_qp_failure_rate"] = eval_metrics["qp_failure_rate"]
+            if "fall_rate" in eval_metrics:
+                log_dict["charts/eval_fall_rate"] = eval_metrics["fall_rate"]
             log_dict["charts/eval_min_clearance"] = eval_metrics["mean_min_clearance"]
             log_dict["charts/eval_episode_length"] = eval_metrics["mean_episode_length"]
             if "physical_state_limit" in eval_metrics:

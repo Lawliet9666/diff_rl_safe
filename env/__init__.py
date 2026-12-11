@@ -19,19 +19,35 @@ def env_backend(config):
     return "mjx" if config.env.get("scenario") == MUJOCO_SCENARIO else "jax"
 
 
+def robot_body(config):
+    """What carries the reduced robot state: "reduced" (the model itself) or "g1".
+
+    "g1" is the humanoid of env=mujoco_social_nav by default: a walking Unitree G1 whose
+    velocity tracker follows the reduced model (env.simulation.humanoid_body).
+    """
+    body = str((config.env.get("simulation") or {}).get("humanoid_body", "reduced"))
+    if body not in ("reduced", "g1"):
+        raise ValueError(f"env.simulation.humanoid_body must be g1 or reduced, got {body!r}")
+    return body if env_backend(config) == "mjx" and config.robot.type == "humanoid" else "reduced"
+
+
 def frame_renderer(env_cfg):
-    """Video frame function: the MuJoCo scene for env=mujoco_social_nav, otherwise the 2-D plot."""
+    """Video frame function and its frames per control step.
+
+    The MuJoCo scene for env=mujoco_social_nav (a walking body gets one frame per tracker
+    step, see mjx_render.render_frame), otherwise the 2-D plot with one frame per step.
+    """
     from env.jax_env.jax_render import render_jax_social_nav_frame
     if getattr(env_cfg, "render", None) is None:
-        return render_jax_social_nav_frame
+        return render_jax_social_nav_frame, 1
     from env.mjx_env import mjx_render
     try:
         mjx_render.prepare(env_cfg)
     except Exception as error:  # No usable OpenGL context is a property of the machine.
         print(f"MuJoCo rendering unavailable ({type(error).__name__}: {error}); "
               "using the 2-D renderer.", flush=True)
-        return render_jax_social_nav_frame
-    return mjx_render.render_frame
+        return render_jax_social_nav_frame, 1
+    return mjx_render.render_frame, mjx_render.frames_per_step(env_cfg)
 
 
 def make_env(config, *, robot=None):
@@ -79,7 +95,7 @@ def finish_qp_failure(state, proposed, reward, done, metrics, failed, collision_
     metrics["episode_return"] = jnp.where(
         failed, metrics["episode_return"] - reward + terminal_reward,
         metrics["episode_return"])
-    for key in ("success", "collision", "timeout", "truncated",
+    for key in ("success", "collision", "timeout", "fall", "truncated",
                 "physical_contact", "boundary_violation", "robot_omega_delta", "robot_omega_delta_penalty"):
         if key in metrics:
             metrics[key] = jnp.where(failed, jnp.zeros_like(metrics[key]), metrics[key])

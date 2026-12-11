@@ -1,9 +1,11 @@
 """MuJoCo videos for env=mujoco_social_nav: an offscreen 3-D replay of recorded states.
 
-The scene is a render-only MuJoCo model (checkered floor, pedestrians, goal, robot); it is
-separate from the contact-free physics model and is posed from the planar robot state and
-crowd positions the task already records. The humanoid is drawn with a Unitree G1 model when
-``env.render.humanoid_model`` exists, otherwise with a simple figure.
+The scene is a render-only MuJoCo model (checkered floor, pedestrians, goal, robot), posed from
+the states the task already records. A walking G1 (env.simulation.humanoid_body=g1) is drawn
+as the simulated body with its recorded joint angles, one frame per tracker step. The reduced
+humanoid glides in a standing pose. G1 meshes are read from the folder of
+``env.render.humanoid_model``; without them the walking G1 is a capsule skeleton and the
+reduced humanoid a simple figure.
 """
 import atexit
 import math
@@ -88,6 +90,21 @@ def _simple_figure(spec, mujoco):
     return "figure_root"
 
 
+def _walking_g1(mujoco, model_path):
+    """The simulated G1 as a display model. Returns (spec, description)."""
+    from env.mjx_env import g1_walking
+
+    if model_path is not None and model_path.is_file():
+        meshes = model_path.parent / mujoco.MjSpec.from_file(str(model_path)).meshdir
+        try:
+            xml, files = g1_walking.display_model(meshes)
+            return mujoco.MjSpec.from_string(xml, assets=files), f"walking G1, meshes from {meshes}"
+        except OSError:
+            pass  # Meshes incomplete: draw the skeleton.
+    xml, files = g1_walking.display_model()
+    return mujoco.MjSpec.from_string(xml, assets=files), "walking G1, capsule skeleton"
+
+
 def build_scene(cfg, settings):
     """Compile the render-only model. Returns (model, root joint name, robot model description)."""
     import mujoco
@@ -97,6 +114,12 @@ def build_scene(cfg, settings):
     model_path = None if not model_path else Path(str(model_path))
     if model_path is not None and not model_path.is_absolute():
         model_path = REPO_ROOT / model_path
+    if cfg.robot_sim is not None:
+        robot, description = _walking_g1(mujoco, model_path)
+        root = next(joint.name for joint in robot.joints
+                    if joint.type == mujoco.mjtJoint.mjJNT_FREE)
+        spec.attach(robot, frame=spec.worldbody.add_frame(), prefix="robot/")
+        return spec.compile(), f"robot/{root}", description
     if cfg.robot_type == "humanoid" and model_path is not None and model_path.is_file():
         robot = mujoco.MjSpec.from_file(str(model_path))
         root = next(joint.name for joint in robot.joints
@@ -142,11 +165,16 @@ class SceneRenderer:
         self.top.distance = 0.5 * 1.25 * float(np.max(high - low)) / math.tan(fovy / 2)
         self.font = _font(17)
 
-    def frame(self, pose, humans, mask, goal, selected, trajectory, lines):
+    def frame(self, pose, humans, mask, goal, selected, trajectory, lines, body=None):
+        """pose: planar [x, y, yaw]. body: the walking G1's full joint configuration, if any."""
         mujoco, model, data = self.mujoco, self.model, self.data
         x, y, yaw = (float(value) for value in pose)
-        data.qpos[self.root:self.root + 3] = [x, y, G1_ROOT_HEIGHT]
-        data.qpos[self.root + 3:self.root + 7] = [math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)]
+        if body is None:
+            data.qpos[self.root:self.root + 3] = [x, y, G1_ROOT_HEIGHT]
+            data.qpos[self.root + 3:self.root + 7] = [math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)]
+        else:
+            data.qpos[self.root:self.root + len(body)] = body
+            x, y = float(body[0]), float(body[1])
         active = np.asarray(mask) > .5
         hidden = np.stack([100. + 2 * np.arange(len(active)), np.full(len(active), 100.)], axis=-1)
         data.mocap_pos[self.human_mocap, :2] = np.where(active[:, None], np.asarray(humans), hidden)
@@ -237,15 +265,39 @@ def prepare(env_cfg):
     _renderer(env_cfg)
 
 
-def render_frame(env_cfg, state, status="", size=None, robot_traj=None, qp_viz=None, *, robot_type=None):
-    """Drop-in for render_jax_social_nav_frame: one planar state -> one RGB frame."""
+def frames_per_step(env_cfg):
+    """Video frames per control step: one per tracker step for a walking body, otherwise 1."""
+    if env_cfg.robot_sim is None:
+        return 1
+    from env.mjx_env.g1_walking import TRACKER_DT
+    return round(float(env_cfg.dt) / TRACKER_DT)
+
+
+def render_frame(env_cfg, state, status="", size=None, robot_traj=None, qp_viz=None, *, robot_type=None,
+                 subframe=None, previous=None):
+    """Drop-in for render_jax_social_nav_frame: one recorded state -> one RGB frame.
+
+    For a walking body, subframe=k draws tracker step k of the control step that led to
+    `state`, with the pedestrians interpolated from the `previous` recorded state.
+    """
     del size
     pose = np.asarray(state.robot_state)[0, :3]
-    time = float(np.asarray(state.step_count).reshape(-1)[0]) * float(env_cfg.dt)
-    selected = () if qp_viz is None else np.asarray(qp_viz.get("topk_ids", ()))
+    step = float(np.asarray(state.step_count).reshape(-1)[0])
+    humans = np.asarray(state.human_positions)[0]
     trajectory = pose[None, :2] if robot_traj is None else np.asarray(robot_traj)
+    label, body = robot_type or env_cfg.robot_type, None
+    if env_cfg.robot_sim is not None:
+        label, body = f"{label} (walking G1)", np.asarray(state.sim.qpos)[0]
+        if subframe is not None:
+            frames = np.asarray(state.sim.frames)[0]
+            body, fraction = frames[subframe], (subframe + 1) / len(frames)
+            start = np.asarray(previous.human_positions)[0]
+            humans, step = start + fraction * (humans - start), step - 1 + fraction
+            trajectory = np.concatenate([trajectory[:-1], body[None, :2]])
+            status = status if fraction == 1 else "running"  # The outcome belongs to the end of the step.
+    selected = () if qp_viz is None else np.asarray(qp_viz.get("topk_ids", ()))
     renderer = _renderer(env_cfg)
-    lines = [f"MuJoCo MJX | {robot_type or env_cfg.robot_type} | t = {time:.1f} s | {status or 'running'}",
+    lines = [f"MuJoCo MJX | {label} | t = {step * float(env_cfg.dt):.2f} s | {status or 'running'}",
              "red: pedestrians in the safety QP | blue: robot footprint and path | yellow: goal"]
-    return renderer.frame(pose, np.asarray(state.human_positions)[0], np.asarray(state.human_mask)[0],
-                          np.asarray(state.goal_pos)[0], selected, trajectory, lines)
+    return renderer.frame(pose, humans, np.asarray(state.human_mask)[0],
+                          np.asarray(state.goal_pos)[0], selected, trajectory, lines, body)

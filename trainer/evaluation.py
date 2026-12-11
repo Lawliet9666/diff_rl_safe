@@ -94,6 +94,8 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
         proposed, reward, done, metrics = step_fn(cfg, state, action, key, **step_kwargs)
         info = {name: metrics[name] for name in ("success", "collision", "min_clearance")}
         info["qp_failure"] = qp_failure.astype(jnp.float32)
+        if "fall" in metrics:  # Whole-body robots (walking G1).
+            info["fall"] = metrics["fall"]
         if "physical_state_limit" in metrics:
             info["physical_state_limit"] = metrics["physical_state_limit"].astype(jnp.float32)
         if "physical_contact" in metrics:
@@ -118,9 +120,9 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
         key = jax.random.PRNGKey(0)
         info_shapes = jax.eval_shape(transition, params, state, history, key, ~false)[3]
         extra_names = tuple(name for name in info_shapes
-                            if name not in {"success", "collision", "min_clearance", "qp_failure"})
+                            if name not in {"success", "collision", "min_clearance", "qp_failure", "fall"})
         initial = dict(state=state, history=history, done=false, returns=zero,
-                       success=false, collision=false, timeout=false, qp_failure=false,
+                       success=false, collision=false, timeout=false, qp_failure=false, fall=false,
                        lengths=jnp.zeros(size, jnp.int32),
                        min_clearance=jnp.full(size, jnp.inf, jnp.float32),
                        extras={name: jnp.zeros(size, info_shapes[name].dtype) for name in extra_names},
@@ -139,7 +141,7 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
                 ids = _nearest_obstacle_ids(state.robot_state[..., :2], obstacles,
                                             safety_filter.keywords["qp_obs_top_k"])
             jax.debug.callback(capture, env.snapshot_fn(state), history, zero,
-                               false, false, false, false, ~false, ids, zero, ordered=True)
+                               false, false, false, false, ~false, ids, zero, false, ordered=True)
 
         def cond(carry):
             return (carry["step"] < cfg.max_steps) & (~jnp.all(carry["done"]))
@@ -149,8 +151,10 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
             proposed, reward, done, info, ids = transition(
                 params, carry["state"], carry["history"], step_key, ~carry["done"])
             active = ~carry["done"]
+            ended = active & (done > .5)
+            fall = ended & (info["fall"] > .5) if "fall" in info else jnp.zeros_like(ended)
             success, collision, timeout, qp_failure = episode_outcomes(
-                active & (done > .5), info["success"], info["collision"], info["qp_failure"])
+                ended & ~fall, info["success"], info["collision"], info["qp_failure"])
             state = _select_active(active, carry["state"], proposed)
             frame = observe_fn(cfg, state, hp)
             shifted = jnp.concatenate([carry["history"][:, 1:], frame[:, None]], axis=1)
@@ -162,12 +166,12 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
             if capture is not None:
                 jax.debug.callback(capture, env.snapshot_fn(state), history, returns,
                                    success, collision, timeout, qp_failure, active, ids,
-                                   jnp.where(active, reward, 0.), ordered=True)
+                                   jnp.where(active, reward, 0.), fall, ordered=True)
             return dict(
-                state=state, history=history, done=carry["done"] | (active & (done > .5)),
+                state=state, history=history, done=carry["done"] | ended,
                 returns=returns, success=carry["success"] | success,
                 collision=carry["collision"] | collision, timeout=carry["timeout"] | timeout,
-                qp_failure=carry["qp_failure"] | qp_failure,
+                qp_failure=carry["qp_failure"] | qp_failure, fall=carry["fall"] | fall,
                 lengths=carry["lengths"] + active.astype(jnp.int32),
                 min_clearance=jnp.minimum(carry["min_clearance"],
                                          jnp.where(active, info["min_clearance"], jnp.inf)),
@@ -181,7 +185,7 @@ def _make_rollout(env, module, hp, cfg, capture, safety_filter=None):
         result["timeout"] |= ~result["done"] & ~result["success"] & ~result["collision"] & ~result["qp_failure"]
         return {name: result[name] for name in (
             "returns", "success", "collision", "timeout", "qp_failure", "lengths",
-            "min_clearance", "extras", "contact_max")}
+            "min_clearance", "extras", "contact_max", *(("fall",) if "fall" in info_shapes else ()))}
 
     return jax.jit(run)
 
@@ -197,6 +201,10 @@ def _summarize(result, seeds, dt):
                    qp_failure_rate=float(np.mean(result["qp_failure"])),
                    mean_episode_length=float(np.mean(lengths)),
                    mean_min_clearance=mean_clearance, std_min_clearance=std_clearance)
+    outcomes = ("success", "collision", "timeout", "qp_failure")
+    if "fall" in result:
+        metrics["fall_rate"] = float(np.mean(result["fall"]))
+        outcomes += ("fall",)
     metrics.update(paper_metric_summary(result["success"], lengths, clearance, dt))
     total_steps = max(int(lengths.sum()), 1)
     metrics.update({name: float(value.max() if name.startswith('filter/') and name.endswith('_max')
@@ -207,8 +215,7 @@ def _summarize(result, seeds, dt):
     records = []
     for index, seed in enumerate(seeds):
         record = dict(seed=int(seed), episode_length=int(lengths[index]),
-                      **{name: float(result[name][index])
-                         for name in ("success", "collision", "timeout", "qp_failure")})
+                      **{name: float(result[name][index]) for name in outcomes})
         record["return"] = float(returns[index])
         record["min_clearance"] = float(clearance[index]) if np.isfinite(clearance[index]) else None
         record.update({name: float(values[index] if name.startswith('filter/') and name.endswith('_max')
@@ -226,12 +233,13 @@ def evaluate_env(env, params, hparams, env_cfg, model_module, *,
     seeds = eval_seed_values(episodes, seeds)
     traces = [[] for _ in seeds] if video_dir is not None else None
 
-    def capture(snapshot, history, returns, success, collision, timeout, qp_failure, active, ids, reward):
+    def capture(snapshot, history, returns, success, collision, timeout, qp_failure, active, ids, reward, fall):
         if rollout_callback is not None:
             rollout_callback(snapshot, history, returns, success, collision, timeout, active)
         if traces is not None:
             for index in np.flatnonzero(active):
-                status = ("qp_failure" if qp_failure[index] else "collision" if collision[index] else "success" if success[index]
+                status = ("qp_failure" if qp_failure[index] else "collision" if collision[index]
+                          else "fall" if fall[index] else "success" if success[index]
                           else "timeout" if timeout[index] else "running")
                 traces[index].append(dict(
                     snapshot=jax.tree_util.tree_map(

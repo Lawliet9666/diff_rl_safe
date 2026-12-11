@@ -55,12 +55,8 @@ _BUILDERS = {"humanoid": _humanoid}
 SUPPORTED_ROBOTS = tuple(_BUILDERS)
 
 
-def make_mjx_robot_step(robot, timestep, substeps):
-    """Return robot_step(cfg, x, u) with the contract of analytic_robot_step."""
-    if robot.robot_type not in _BUILDERS:
-        raise ValueError(
-            f"robot.type={robot.robot_type!r} is not available with env=mujoco_social_nav yet; "
-            f"supported: {', '.join(SUPPORTED_ROBOTS)}")
+def import_mjx():
+    """Return (mujoco, mjx) for env=mujoco_social_nav, with the task's 64-bit requirement checked."""
     if not jax.config.x64_enabled:
         raise ValueError("env=mujoco_social_nav requires JAX_ENABLE_X64=true")
     try:
@@ -69,6 +65,16 @@ def make_mjx_robot_step(robot, timestep, substeps):
     except ImportError as error:
         raise ImportError(
             "env=mujoco_social_nav needs MuJoCo MJX: pip install mujoco mujoco-mjx") from error
+    return mujoco, mjx
+
+
+def make_mjx_robot_step(robot, timestep, substeps):
+    """Return robot_step(cfg, x, u) with the contract of analytic_robot_step."""
+    if robot.robot_type not in _BUILDERS:
+        raise ValueError(
+            f"robot.type={robot.robot_type!r} is not available with env=mujoco_social_nav yet; "
+            f"supported: {', '.join(SUPPORTED_ROBOTS)}")
+    mujoco, mjx = import_mjx()
     step_once = _BUILDERS[robot.robot_type](robot, float(timestep), mujoco, mjx)
 
     def robot_step(cfg, x, u):

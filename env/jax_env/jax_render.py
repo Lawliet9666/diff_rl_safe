@@ -178,27 +178,46 @@ def render_jax_social_nav_frame(
     return rgba[:, :, :3].copy()
 
 
+class StepFrames:
+    """Lazy video frames: the first recorded state, then `per_step` frames for each later one.
+
+    draw(step, subframe) renders recorded state `step`; subframe is None when per_step is 1.
+    """
+
+    def __init__(self, steps, per_step, draw):
+        self.steps, self.per_step, self.draw = steps, per_step, draw
+
+    def __getitem__(self, index):
+        step, subframe = (index, None) if index == 0 or self.per_step == 1 else (
+            1 + (index - 1) // self.per_step, (index - 1) % self.per_step)
+        if step >= self.steps:
+            raise IndexError(index)
+        return self.draw(step, subframe)
+
+
 def save_videos(video_dir, traces, records, env_cfg, hparams, module):
     from env import frame_renderer
     from scripts.eval import save_video
 
-    render = frame_renderer(env_cfg)
+    render, per_step = frame_renderer(env_cfg)
 
     for index, (trace, record) in enumerate(zip(traces, records)):
-        trajectory, frames = [], []
-        for frame_index, frame in enumerate(trace):
-            state = frame["snapshot"]
-            trajectory.append(state.robot_state[0, :2].copy())
+        trajectory = [frame["snapshot"].robot_state[0, :2].copy() for frame in trace]
+
+        def draw(step, subframe, trace=trace, trajectory=trajectory):
+            frame = trace[step]
             qp_viz = dict(topk_ids=frame["qp_ids"])
             if hasattr(module, "build_qp_context"):
                 qp_viz["lookahead_distance"] = getattr(hparams, "lookahead_distance", 0.)
             status = frame["status"]
-            if frame_index == len(trace)-1 and status == "running":
+            if step == len(trace)-1 and status == "running":
                 status = "timeout"
-            frames.append(render(
-                env_cfg, state, status=status, robot_traj=trajectory, qp_viz=qp_viz))
-        status = ("qp_failure" if record.get("qp_failure", False) else "collision" if record["collision"] else "success" if record["success"]
-                  else "timeout")
+            walking = {} if subframe is None else dict(subframe=subframe, previous=trace[step-1]["snapshot"])
+            return render(env_cfg, frame["snapshot"], status=status, robot_traj=trajectory[:step+1],
+                          qp_viz=qp_viz, **walking)
+        status = ("qp_failure" if record.get("qp_failure", False) else "collision" if record["collision"]
+                  else "fall" if record.get("fall", False) else "success" if record["success"] else "timeout")
         filename = f"episode_{index:04d}_seed_{record['seed']}_{status}.mp4"
-        save_video(video_dir/filename, frames, fps=int(round(1./env_cfg.dt)))
+        save_video(video_dir/filename, StepFrames(len(trace), per_step, draw),
+                   fps=int(round(per_step/env_cfg.dt)))
     print(f"Videos: {video_dir}")

@@ -7,7 +7,8 @@ from conftest import ROOT, build_env
 
 mujoco = pytest.importorskip("mujoco.mjx", reason="env=mujoco_social_nav needs MuJoCo MJX") and pytest.importorskip("mujoco")
 
-MUJOCO = ("robot=humanoid", "env.humans.num_humans=6", "env=mujoco_social_nav")
+MUJOCO = ("robot=humanoid", "env.humans.num_humans=6", "env=mujoco_social_nav",
+          "env.simulation.humanoid_body=reduced")  # The walking G1's videos: test_mjx_walking_g1.py.
 G1 = ROOT / "data" / "assets" / "unitree_g1" / "g1.xml"
 
 
@@ -35,7 +36,7 @@ def test_analytic_environment_keeps_the_plot_renderer():
     from env.jax_env.jax_render import render_jax_social_nav_frame
 
     env_cfg = build_env("robot=humanoid", "env.humans.num_humans=6")[3]
-    assert env_cfg.render is None and frame_renderer(env_cfg) is render_jax_social_nav_frame
+    assert env_cfg.render is None and frame_renderer(env_cfg) == (render_jax_social_nav_frame, 1)
 
 
 def test_frame_is_a_rendered_scene_with_banner():
@@ -48,7 +49,7 @@ def test_frame_is_a_rendered_scene_with_banner():
     from env.mjx_env import mjx_render
 
     _, _, env, env_cfg = build_env(*MUJOCO, "env.render.width=480", "env.render.height=360")
-    assert frame_renderer(env_cfg) is mjx_render.render_frame
+    assert frame_renderer(env_cfg) == (mjx_render.render_frame, 1)
     state = env.planar_state(env_cfg, env.reset_fn(env_cfg, jax.random.PRNGKey(0), 1))
     trajectory = np.asarray(state.robot_state)[0, :2] + np.array([[0., 0.], [.3, .1], [.6, .1]])
     image = mjx_render.render_frame(env_cfg, state, status="running", robot_traj=trajectory,

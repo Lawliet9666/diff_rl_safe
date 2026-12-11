@@ -43,6 +43,7 @@ bash scripts/run_local.sh ppo_filter unicycle --device cpu trainer.total_timeste
 
 The robot is advanced by its analytic model (default) or by MuJoCo MJX. Crowd motion, reward,
 observation and termination are the same code in both cases; only the robot step differs.
+In MuJoCo the humanoid is a walking Unitree G1 by default (see below).
 
 ```bash
 # Analytic robot model (default)
@@ -55,21 +56,70 @@ DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mu
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `env` | `crowd_dyn_var_num_env` | `mujoco_social_nav` keeps the same task and advances the robot with MuJoCo MJX. |
-| `env.simulation.physics_dt` | `null` | Upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
+| `env.simulation.humanoid_body` | `g1` | Body of `robot=humanoid` in MuJoCo. `g1`: a walking Unitree G1 that follows the reduced model through a frozen velocity tracker. `reduced`: the reduced model itself, identical to the analytic environment. |
+| `env.simulation.physics_dt` | `null` | Reduced bodies only: upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
 | `env.render.width`, `env.render.height` | `960`, `720` | Size of MuJoCo videos written by `--visualize`. |
-| `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF used to draw the humanoid; a simple figure is drawn if the file is missing. |
+| `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF. Its mesh folder is used to draw the walking G1 (a capsule skeleton is drawn without it); the reduced humanoid is drawn with this model (or a simple figure). |
 | `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
 
 MuJoCo MJX currently supports `humanoid`; other robots report a clear error. It needs `mujoco`
 and `mujoco-mjx`, which `environment.yml` does not install, so point `DIFFRL_ENV` at an
 environment that has them (tested with mujoco 3.11.0, mujoco-mjx 3.11.0 and jax 0.6.0).
-MuJoCo runs are saved under `outputs/mujoco_social_nav/runs/` with `-mjx` in their run name,
+MuJoCo runs are saved under `outputs/mujoco_social_nav/runs/` with `-mjx` in their run name (`-mjx-g1` for the walking G1),
 and `eval` reloads them without extra flags.
 
 With `--visualize`, MuJoCo runs are rendered by MuJoCo as a 3-D replay with a top-down inset
-(headless through EGL on Linux); the analytic environment keeps the 2-D plot. The G1 model is
+(headless through EGL on Linux); the analytic environment keeps the 2-D plot. The G1 meshes are
 not shipped with the repository: copy a Unitree G1 MJCF together with its `assets/` folder to
 `data/assets/unitree_g1/`. If MuJoCo cannot open an OpenGL context, the 2-D plot is used.
+
+#### Walking humanoid (Unitree G1)
+
+With `env=mujoco_social_nav robot=humanoid` the reduced humanoid model is carried by a simulated
+Unitree G1 (29 joints, foot-floor contacts) instead of being integrated directly:
+
+```
+policy / CBF-QP, every env.dt = 0.1 s:   action [a_f, a_l, ω]            (unchanged)
+reduced model:                           v_f, v_l ← v + a·dt             (velocity command)
+frozen velocity tracker, 50 Hz:          [v_f, v_l, ω] → 29 joint targets
+joint PD and MuJoCo MJX physics, 500 Hz
+```
+
+- The robot state seen by policies, the safety filter and the reward stays
+  `[x, y, yaw, v_f, v_l]`: position and yaw are measured on the walking body, `v_f, v_l` are the
+  commanded velocities. The world velocity in the observation is the body's mean velocity over
+  the control step. Methods, observations and rewards need no change.
+- The tracker follows a command only approximately (about 80–90 % of a steady command, with
+  some lag), so the body does not land exactly where the reduced model predicts.
+- The robot can fall (pelvis below 0.45 m). A fall ends the episode as its own outcome with the
+  collision penalty; it is reported as `fall_rate` (`train/fall_rate`, `charts/eval_fall_rate`,
+  status `fall` for the CBF controller, `..._fall.mp4` videos).
+- The tracker was trained for forward speeds in [-1, 2] m/s, lateral speeds in [-1, 1] m/s and
+  yaw rates in [-1, 1] rad/s. The commanded velocity saturates at these ranges (the applied
+  action reported by the environment is then smaller than the requested one), and
+  `robot.omega_max` of the humanoid is 1.0 rad/s in every environment.
+- `barriernet_sim` (`trainer.reward_loss`) differentiates the robot step and is rejected for
+  the walking G1; use `env.simulation.humanoid_body=reduced` for it.
+- Videos show the simulated joints at 50 frames per second.
+- The model and the tracker weights come from DODGER (arXiv 2609.38873); see
+  [`env/mjx_env/assets/g1/NOTICE.md`](env/mjx_env/assets/g1/NOTICE.md).
+
+Speed: one control step is 50 physics steps with contacts. Measured with 64-bit floats on one
+RTX 6000 Ada, environment step only:
+
+| Environments | Time per control step | Environment steps per second |
+| --- | --- | --- |
+| 16 | 0.11 s | 150 |
+| 256 | 0.18 s | 1,400 |
+| 1024 | 0.41 s | 2,500 |
+| 4096 | 1.5 s | 2,800 |
+
+On 6 CPU cores one environment takes about 30 ms per control step and 16 take about 0.3 s. So
+run single-episode controller evaluations and videos on the CPU, and when training on a GPU
+raise `trainer.num_envs` (for example 256–1024, scaling `trainer.timesteps_per_batch` with it):
+with the launcher's default of 16 environments the environment alone limits training to about
+150 steps per second, where the analytic humanoid trains at about 1,100.
+Evaluation steps all its episodes as one batch.
 
 ### Methods
 
@@ -167,12 +217,12 @@ YAML files under `config/` are grouped by purpose:
 diff_rl_safe/
 ├── config/             # Experiment settings and robot limits
 ├── controller/         # CBF controller and fixed safety filter
-├── env/                # Robot dynamics (analytic and MuJoCo MJX), crowds, rewards, rendering
+├── env/                # Robot dynamics (analytic, MuJoCo MJX, walking G1), crowds, rewards, rendering
 ├── model/              # GNN/MLP policies and differentiable CBF-QP
 ├── solver/jax_qpth/    # Differentiable QP solver
 ├── trainer/            # Shared PPO training and evaluation
 ├── scripts/            # Local/HPC launchers and evaluation entry points
-├── tests/              # pytest suite: analytic regression and MuJoCo parity
+├── tests/              # pytest suite: analytic regression, MuJoCo parity, walking G1
 └── utils.py            # Device and checkpoint utilities
 ```
 

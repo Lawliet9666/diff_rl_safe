@@ -163,11 +163,13 @@ def _run_controller_episode(config, *, setup=None):
     previous_action = jnp.zeros(robot_model.control_dim, dtype=state.dtype)
     failure = None
     key = jax.random.PRNGKey(seed)
+    sims = []  # Whole-body simulator state per recorded frame (walking G1), for videos.
 
     def record_frame(label):
         nonlocal worst_clearance
         _, clearance = env.compute_distances(cfg, crowd)
         worst_clearance = min(worst_clearance, float(clearance[0]))
+        sims.append(jax.tree_util.tree_map(np.asarray, crowd.sim))
         history["time"].append(float(crowd.step_count[0])*cfg.dt)
         history["state"].append(np.asarray(state).copy())
         history["centers"].append(np.asarray(crowd.human_positions[0]).copy())
@@ -235,6 +237,9 @@ def _run_controller_episode(config, *, setup=None):
         if bool(metrics["collision"][0]):
             status, reason = "collision", "physical envelopes overlap at an environment step"
             break
+        if "fall" in metrics and bool(metrics["fall"][0]):
+            status, reason = "fall", "the walking robot fell (pelvis below the fall height)"
+            break
         if bool(metrics["physical_state_limit"]):
             status = "state_limit"
             if robot == "double_integrator":
@@ -254,6 +259,7 @@ def _run_controller_episode(config, *, setup=None):
         history[name] = history[name].reshape((-1, width))
     history["kkt_residual"] = history["kkt_residual"].reshape((-1, 3))
     history["slack"] = history["slack"].reshape((-1, cfg.num_humans))
+    history["sim"] = sims
     finite = lambda value: float(value) if np.isfinite(value) else None
     dist, _ = env.compute_distances(cfg, crowd)
     integration_dt = cfg.integration_dt
@@ -282,34 +288,35 @@ def _run_controller_episode(config, *, setup=None):
     return (summary, history, np.asarray(goal), crowd), cfg, robot_model
 
 
-def _render_controller_frame(cfg, history, index, crowd, robot, robot_model, render):
+def _render_controller_frame(cfg, history, index, crowd, robot, robot_model, render, subframe=None):
     """Adapt controller states to the shared renderer."""
     import jax.numpy as jnp
     from env.jax_env.jax_social_nav import JaxSocialNav
 
-    state = jnp.asarray(history["state"][index])
-    frame_state = JaxSocialNav.planar_state(cfg, crowd._replace(robot_state=state[None, :]))
-    frame_state = frame_state._replace(
-        human_positions=jnp.asarray(history["centers"][index])[None, ...],
-        step_count=jnp.array([round(float(history["time"][index])/cfg.dt)], jnp.int32))
+    def recorded(index):
+        state = jnp.asarray(history["state"][index])
+        frame_state = JaxSocialNav.planar_state(
+            cfg, crowd._replace(robot_state=state[None, :], sim=history["sim"][index]))
+        return frame_state._replace(
+            human_positions=jnp.asarray(history["centers"][index])[None, ...],
+            step_count=jnp.array([round(float(history["time"][index])/cfg.dt)], jnp.int32))
+
     qp_viz = dict(topk_ids=np.flatnonzero(history["active_obstacles"][index]),
                   lookahead_distance=robot_model.lookahead if robot == "unicycle" else 0.)
-    return render(cfg, frame_state, status=str(history["status"][index]),
-        robot_traj=history["state"][:index+1, :2], qp_viz=qp_viz, robot_type=robot)
+    walking = {} if subframe is None else dict(subframe=subframe, previous=recorded(index-1))
+    return render(cfg, recorded(index), status=str(history["status"][index]),
+        robot_traj=history["state"][:index+1, :2], qp_viz=qp_viz, robot_type=robot, **walking)
 
 
 def _save_controller_video(path, cfg, history, crowd, robot, robot_model):
     from env import frame_renderer
+    from env.jax_env.jax_render import StepFrames
 
-    render = frame_renderer(cfg)
-
-    # Render lazily to limit memory use.
-    class Frames:
-        def __getitem__(self, index):
-            if index >= len(history["state"]):
-                raise IndexError(index)
-            return _render_controller_frame(cfg, history, index, crowd, robot, robot_model, render)
-    save_video(path, Frames(), fps=1./cfg.dt)
+    render, per_step = frame_renderer(cfg)
+    # Rendered lazily to limit memory use.
+    frames = StepFrames(len(history["state"]), per_step, lambda index, subframe: _render_controller_frame(
+        cfg, history, index, crowd, robot, robot_model, render, subframe))
+    save_video(path, frames, fps=per_step/cfg.dt)
 
 
 def _controller_evaluation_metrics(result):
@@ -386,6 +393,8 @@ def evaluate_controller(config, output, *, visualize=False, seeds=None, episodes
         np.asarray([r["steps"] for r in results]),
         np.asarray([np.nan if r["min_clearance"] is None else r["min_clearance"] for r in results]),
         float(config.env.dt)))
+    if setup["cfg"].robot_sim is not None:  # Whole-body robot: falls are also counted in failure_rate.
+        metrics["fall_rate"] = float(np.mean([r["status"] == "fall" for r in results]))
     steps = sum(r["steps"] for r in results)
     metrics.update(
         slack_steps=sum(r["slack_steps"] for r in results),
@@ -407,8 +416,8 @@ def evaluate_controller(config, output, *, visualize=False, seeds=None, episodes
         indent=2, allow_nan=False)+"\n")
     print(f"{controller}: {json.dumps(metrics, allow_nan=False)}")
     print(f"Results: {results_path}")
-    if any(r["status"] in {"controller_failure", "infeasible", "invalid_initial_state", "collision", "state_limit"}
-           for r in results):
+    if any(r["status"] in {"controller_failure", "infeasible", "invalid_initial_state", "collision", "state_limit",
+                           "fall"} for r in results):
         raise SystemExit(1)
     return results[0] if len(results) == 1 else results
 
@@ -478,7 +487,10 @@ class Evaluator:
             results[path.name] = self.evaluate_one_ckpt(path)
             print(f"{path.name}: {json.dumps(results[path.name])}")
         aggregate = {"num_checkpoints": len(paths)}
-        for key in ("mean_return", "success_rate", "collision_rate", "timeout_rate", "qp_failure_rate", "mean_min_clearance"):
+        for key in ("mean_return", "success_rate", "collision_rate", "timeout_rate", "qp_failure_rate", "fall_rate",
+                    "mean_min_clearance"):
+            if not all(key in metrics for metrics in results.values()):
+                continue  # fall_rate exists for whole-body robots only.
             values = [metrics[key] for metrics in results.values() if metrics[key] is not None]
             aggregate[f"mean_{key}"] = float(np.mean(values)) if values else None
         results["aggregate"] = aggregate

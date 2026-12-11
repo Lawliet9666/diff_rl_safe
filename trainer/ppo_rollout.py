@@ -70,6 +70,8 @@ def _rollout_summary(transitions, has_policy_qp, beta_budget=None):
         "robot_omega_delta_max": jnp.max(transitions["robot_omega_delta"]),
         "robot_omega_delta_penalty_mean": jnp.mean(transitions["robot_omega_delta_penalty"]),
     }
+    if "fall" in transitions:  # Whole-body robots (walking G1).
+        summary["train_fall_count"] = transitions["fall"].astype(jnp.int32).sum()
     if has_policy_qp:
         r_safe_sum, r_safe_count = _masked_topk_sum_count(
             transitions["r_safe"], transitions["qp_obs"]
@@ -410,6 +412,8 @@ def make_rollout_collector(model_module, *, step_fn, reset_fn,
                     "robot_omega_delta_penalty": metrics["robot_omega_delta_penalty"],
                 }
             transition["qp_failure"] = qp_failure.astype(jnp.float32)
+            if "fall" in metrics:
+                transition["fall"] = metrics["fall"]
             if safety_filter is not None:
                 transition['executed_act'] = executed_action
                 transition.update({name: value for name, value in filter_diagnostics.items()

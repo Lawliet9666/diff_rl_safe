@@ -6,7 +6,7 @@ radius: 0.3  # m
 # u = [a_f, a_l, omega], body frame.
 af_max: 4.0  # m/s^2
 al_max: 2.0  # m/s^2
-omega_max: 1.57  # rad/s
+omega_max: 1.0  # rad/s; the walking G1's velocity tracker (env=mujoco_social_nav) is trained up to 1.0
 
 # State limits.
 # Total planar speed; enforced by a continuous-time CBF (check sampled execution).

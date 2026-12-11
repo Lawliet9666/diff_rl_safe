@@ -4,7 +4,7 @@ import math
 
 import jax.numpy as jnp
 
-from env import JAX_TASK_BACKENDS, env_backend
+from env import JAX_TASK_BACKENDS, env_backend, robot_body
 
 
 def discounted_return(batch, gamma):
@@ -35,6 +35,9 @@ def make_reward_loss(config):
     if env_backend(config) not in JAX_TASK_BACKENDS or config.model.type not in {
             "barriernet_gnn", "barriernet_mlp"}:
         raise ValueError("reward_loss requires BarrierNet and the JAX SocialNav task (analytic or MuJoCo MJX)")
+    if robot_body(config) == "g1":
+        raise ValueError("reward_loss (barriernet_sim) differentiates the robot step and is not available for "
+                         "the walking G1; use env.simulation.humanoid_body=reduced or another method")
     if config.trainer.safety_filter.enabled:
         raise ValueError("reward_loss cannot use the external PPO safety filter")
     horizon = section.horizon
