@@ -31,12 +31,25 @@ def test_scene_uses_the_g1_model_when_present():
     assert description == str(G1) and model.nmesh > 0 and root.startswith("robot/")
 
 
-def test_analytic_environment_keeps_the_plot_renderer():
-    from env import frame_renderer
-    from env.jax_env.jax_render import render_jax_social_nav_frame
+@pytest.mark.parametrize("robot_type", ["humanoid", "quadrotor"])
+def test_analytic_environment_keeps_the_plot_renderer(robot_type):
+    from env import frame_renderer, plot_frame
 
-    env_cfg = build_env("robot=humanoid", "env.humans.num_humans=6")[3]
-    assert env_cfg.render is None and frame_renderer(env_cfg) == (render_jax_social_nav_frame, 1)
+    _, _, env, env_cfg = build_env(f"robot={robot_type}", "env.humans.num_humans=6")
+    assert env_cfg.render is None and frame_renderer(env_cfg) == (plot_frame, 1)
+    image = plot_frame(env_cfg, env.reset_fn(env_cfg, jax.random.PRNGKey(0), 1), status="running")  # full state
+    assert image.ndim == 3 and image.shape[2] == 3
+
+
+@pytest.mark.parametrize("robot_type, description", [
+    ("single_integrator", "round base"), ("double_integrator", "round base"),
+    ("unicycle", "wheeled base"), ("quadrotor", "quadrotor frame")])
+def test_each_robot_has_its_own_body(robot_type, description):
+    from env.mjx_env.mjx_render import DEFAULTS, build_scene
+
+    env_cfg = build_env(f"robot={robot_type}", "env.humans.num_humans=6", "env=mujoco_social_nav")[3]
+    model, root, found = build_scene(env_cfg, {**DEFAULTS, **env_cfg.render})
+    assert found == description and model.joint(root).type[0] == mujoco.mjtJoint.mjJNT_FREE
 
 
 def test_frame_is_a_rendered_scene_with_banner():
@@ -50,7 +63,8 @@ def test_frame_is_a_rendered_scene_with_banner():
 
     _, _, env, env_cfg = build_env(*MUJOCO, "env.render.width=480", "env.render.height=360")
     assert frame_renderer(env_cfg) == (mjx_render.render_frame, 1)
-    state = env.planar_state(env_cfg, env.reset_fn(env_cfg, jax.random.PRNGKey(0), 1))
+    # Callers pass full robot states; the reduced humanoid's is [x, y, yaw, vf, vl].
+    state = env.reset_fn(env_cfg, jax.random.PRNGKey(0), 1)
     trajectory = np.asarray(state.robot_state)[0, :2] + np.array([[0., 0.], [.3, .1], [.6, .1]])
     image = mjx_render.render_frame(env_cfg, state, status="running", robot_traj=trajectory,
                                     qp_viz=dict(topk_ids=np.array([0, 1])))

@@ -62,14 +62,28 @@ DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mu
 | `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF. Its mesh folder is used to draw the walking G1 (a capsule skeleton is drawn without it); the reduced humanoid is drawn with this model (or a simple figure). |
 | `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
 
-MuJoCo MJX currently supports `humanoid`; other robots report a clear error. It needs `mujoco`
-and `mujoco-mjx`, which `environment.yml` does not install, so point `DIFFRL_ENV` at an
-environment that has them (tested with mujoco 3.11.0, mujoco-mjx 3.11.0 and jax 0.6.0).
+All five robots run in MuJoCo MJX. Except for the walking G1, each is the same reduced model
+as in the analytic environment, set up so that MuJoCo reproduces the analytic step (to float
+rounding; see `tests/test_mjx_robots.py`):
+
+| Robot | MuJoCo model |
+| --- | --- |
+| `single_integrator` | Body on planar slide joints moved by the saturated velocity command. |
+| `unicycle` | Planar slides and a yaw hinge moved by `[v cos θ, v sin θ, ω]`. |
+| `double_integrator` | Unit mass pushed by x/y force motors, RK4 (exact for a held acceleration). |
+| `humanoid` | Walking Unitree G1 (default) or the reduced model on planar joints (`humanoid_body=reduced`). |
+| `quadrotor` | Free body with the robot's mass under gravity; the thrust force along the body z axis and the body rates as its angular velocity, RK4. |
+
+MuJoCo needs `mujoco` and `mujoco-mjx`, which `environment.yml` does not install, so point
+`DIFFRL_ENV` at an environment that has them (tested with mujoco 3.11.0, mujoco-mjx 3.11.0 and
+jax 0.6.0).
 MuJoCo runs are saved under `outputs/mujoco_social_nav/runs/` with `-mjx` in their run name (`-mjx-g1` for the walking G1),
 and `eval` reloads them without extra flags.
 
 With `--visualize`, MuJoCo runs are rendered by MuJoCo as a 3-D replay with a top-down inset
-(headless through EGL on Linux); the analytic environment keeps the 2-D plot. The G1 meshes are
+(headless through EGL on Linux); the analytic environment keeps the 2-D plot. The single and
+double integrator are drawn as a round base, the unicycle as a wheeled base with a heading nose,
+and the quadrotor as an X-frame at its simulated height and attitude. The G1 meshes are
 not shipped with the repository: copy a Unitree G1 MJCF together with its `assets/` folder to
 `data/assets/unitree_g1/`. If MuJoCo cannot open an OpenGL context, the 2-D plot is used.
 
@@ -233,7 +247,7 @@ diff_rl_safe/
 ├── solver/jax_qpth/    # Differentiable QP solver
 ├── trainer/            # Shared PPO training and evaluation
 ├── scripts/            # Local/HPC launchers and evaluation entry points
-├── tests/              # pytest suite: analytic regression, MuJoCo parity, walking G1
+├── tests/              # pytest suite: analytic regression, MuJoCo parity (all robots), walking G1
 └── utils.py            # Device and checkpoint utilities
 ```
 

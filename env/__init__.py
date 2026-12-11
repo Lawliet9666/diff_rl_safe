@@ -36,18 +36,26 @@ def frame_renderer(env_cfg):
 
     The MuJoCo scene for env=mujoco_social_nav (a walking body gets one frame per tracker
     step, see mjx_render.render_frame), otherwise the 2-D plot with one frame per step.
+    Both take recorded states with the full robot state.
     """
-    from env.jax_env.jax_render import render_jax_social_nav_frame
     if getattr(env_cfg, "render", None) is None:
-        return render_jax_social_nav_frame, 1
+        return plot_frame, 1
     from env.mjx_env import mjx_render
     try:
         mjx_render.prepare(env_cfg)
     except Exception as error:  # No usable OpenGL context is a property of the machine.
         print(f"MuJoCo rendering unavailable ({type(error).__name__}: {error}); "
               "using the 2-D renderer.", flush=True)
-        return render_jax_social_nav_frame, 1
+        return plot_frame, 1
     return mjx_render.render_frame, mjx_render.frames_per_step(env_cfg)
+
+
+def plot_frame(env_cfg, state, status="", size=740, robot_traj=None, qp_viz=None, *, robot_type=None, **_):
+    """The 2-D plot of a recorded state; the robot is drawn at its planar pose [x, y, yaw]."""
+    from env.jax_env.jax_render import render_jax_social_nav_frame
+    from env.jax_env.jax_social_nav import JaxSocialNav
+    return render_jax_social_nav_frame(env_cfg, JaxSocialNav.planar_state(env_cfg, state), status=status,
+                                       size=size, robot_traj=robot_traj, qp_viz=qp_viz, robot_type=robot_type)
 
 
 def make_env(config, *, robot=None):

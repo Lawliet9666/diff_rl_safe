@@ -133,6 +133,9 @@ def test_coarser_physics_timestep_is_close_but_not_identical():
     assert 0. < error[:, :2].max() < 1e-3
 
 
-def test_unported_robot_is_rejected_clearly():
+def test_unknown_robot_type_is_rejected_clearly():
+    from types import SimpleNamespace
+    from env.mjx_env import make_mjx_robot_step
+
     with pytest.raises(ValueError, match="not available with env=mujoco_social_nav"):
-        build_env("robot=unicycle", "env=mujoco_social_nav")
+        make_mjx_robot_step(SimpleNamespace(robot_type="hexapod"), 0.01, 10)

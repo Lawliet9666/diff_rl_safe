@@ -173,7 +173,7 @@ def test_video_shows_the_simulated_body_at_the_tracker_rate(walking, meshes):
     assert (drawn.sum() == 59 and renderer.model.nmesh == 35) if meshes else not renderer.model.nmesh
     assert renderer.model.nq - renderer.root == 36
     state, *_ = run(walking, [[1.0, 0.0, 0.0]] * 3)
-    first, last = (env.planar_state(env_cfg, jax.tree_util.tree_map(lambda leaf: np.asarray(leaf)[:1], item))
+    first, last = (jax.tree_util.tree_map(lambda leaf: np.asarray(leaf)[:1], item)
                    for item in (start, state))
     images = [mjx_render.render_frame(env_cfg, last, status="running", subframe=index, previous=first)
               for index in (0, 4)]

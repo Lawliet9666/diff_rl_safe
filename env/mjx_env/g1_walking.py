@@ -21,6 +21,8 @@ import numpy as np
 
 from env.obstacle.obstacle import outer_motion_bounds
 
+from .mjx_physics import quat_to_mat as rotation_matrix
+
 ASSETS = Path(__file__).resolve().parent / "assets" / "g1"
 MODEL_XML = ASSETS / "g1_mjx_feetonly.xml"
 TRACKER_WEIGHTS = ASSETS / "velocity_tracker.npz"
@@ -140,13 +142,6 @@ def load_tracker(dtype):
         return weight @ hidden + bias
 
     return tracker
-
-
-def rotation_matrix(quat):
-    w, x, y, z = quat
-    return jnp.array([[1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
-                      [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
-                      [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)]])
 
 
 def make_walking_g1(robot, dt):

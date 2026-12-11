@@ -292,12 +292,10 @@ def _run_controller_episode(config, *, setup=None):
 def _render_controller_frame(cfg, history, index, crowd, robot, robot_model, render, subframe=None):
     """Adapt controller states to the shared renderer."""
     import jax.numpy as jnp
-    from env.jax_env.jax_social_nav import JaxSocialNav
 
     def recorded(index):
         state = jnp.asarray(history["state"][index])
-        frame_state = JaxSocialNav.planar_state(
-            cfg, crowd._replace(robot_state=state[None, :], sim=history["sim"][index]))
+        frame_state = crowd._replace(robot_state=state[None, :], sim=history["sim"][index])
         return frame_state._replace(
             human_positions=jnp.asarray(history["centers"][index])[None, ...],
             step_count=jnp.array([round(float(history["time"][index])/cfg.dt)], jnp.int32))

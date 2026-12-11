@@ -1,11 +1,13 @@
 """MuJoCo videos for env=mujoco_social_nav: an offscreen 3-D replay of recorded states.
 
 The scene is a render-only MuJoCo model (checkered floor, pedestrians, goal, robot), posed from
-the states the task already records. A walking G1 (env.simulation.humanoid_body=g1) is drawn
-as the simulated body with its recorded joint angles, one frame per tracker step. The reduced
-humanoid glides in a standing pose. G1 meshes are read from the folder of
+the full robot states the task already records. A walking G1 (env.simulation.humanoid_body=g1)
+is drawn as the simulated body with its recorded joint angles, one frame per tracker step. The
+reduced humanoid glides in a standing pose. G1 meshes are read from the folder of
 ``env.render.humanoid_model``; without them the walking G1 is a capsule skeleton and the
-reduced humanoid a simple figure.
+reduced humanoid a simple figure. The other robots are drawn as a round mobile base (single and
+double integrator), a wheeled base with a heading nose (unicycle) and an X-frame quadrotor at
+its height and attitude.
 """
 import atexit
 import math
@@ -105,6 +107,36 @@ def _walking_g1(mujoco, model_path):
     return mujoco.MjSpec.from_string(xml, assets=files), "walking G1, capsule skeleton"
 
 
+def _mobile_base(spec, mujoco, wheels):
+    """Round base on the floor (origin at floor height); a nose and wheels mark the heading."""
+    body = spec.worldbody.add_body(name="figure", pos=[0, 0, 0])
+    body.add_freejoint(name="figure_root")
+    cylinder, box = mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_BOX
+    body.add_geom(type=cylinder, pos=[0, 0, .14], size=[.26, .1, 0], rgba=BLUE)
+    body.add_geom(type=cylinder, pos=[0, 0, .26], size=[.2, .02, 0], rgba=(.85, .88, .95, 1.))
+    if wheels:
+        body.add_geom(type=box, pos=[.25, 0, .2], size=[.08, .04, .04], rgba=(.96, .80, .12, 1.))
+        for side in (-1, 1):
+            body.add_geom(type=cylinder, pos=[0, side * .27, .09], size=[.09, .025, 0],
+                          quat=[math.sqrt(.5), math.sqrt(.5), 0, 0], rgba=(.12, .12, .14, 1.))
+    return "figure_root"
+
+
+def _quadrotor_frame(spec, mujoco):
+    """X-frame quadrotor (origin at its centre of mass); the front rotors are yellow."""
+    body = spec.worldbody.add_body(name="figure", pos=[0, 0, 1])
+    body.add_freejoint(name="figure_root")
+    capsule, cylinder, box = mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_BOX
+    body.add_geom(type=box, size=[.08, .08, .035], rgba=BLUE)
+    for angle in (45, 135, 225, 315):
+        x, y = .2 * math.cos(math.radians(angle)), .2 * math.sin(math.radians(angle))
+        body.add_geom(type=capsule, fromto=[0, 0, 0, x, y, 0], size=[.015, 0, 0], rgba=(.2, .22, .3, 1.))
+        front = x > 0
+        body.add_geom(type=cylinder, pos=[x, y, .03], size=[.1, .006, 0],
+                      rgba=(.96, .80, .12, .8) if front else (.85, .88, .95, .8))
+    return "figure_root"
+
+
 def build_scene(cfg, settings):
     """Compile the render-only model. Returns (model, root joint name, robot model description)."""
     import mujoco
@@ -126,8 +158,15 @@ def build_scene(cfg, settings):
                     if joint.type == mujoco.mjtJoint.mjJNT_FREE)
         spec.attach(robot, frame=spec.worldbody.add_frame(), prefix="robot/")
         return spec.compile(), f"robot/{root}", str(model_path)
-    root = _simple_figure(spec, mujoco)
-    return spec.compile(), root, "simple figure"
+    # Add the robot body before compiling.
+    if cfg.robot_type == "humanoid":
+        root, description = _simple_figure(spec, mujoco), "simple figure"
+    elif cfg.robot_type == "quadrotor":
+        root, description = _quadrotor_frame(spec, mujoco), "quadrotor frame"
+    else:
+        wheels = cfg.robot_type == "unicycle"
+        root, description = _mobile_base(spec, mujoco, wheels), "wheeled base" if wheels else "round base"
+    return spec.compile(), root, description
 
 
 class SceneRenderer:
@@ -166,11 +205,13 @@ class SceneRenderer:
         self.font = _font(17)
 
     def frame(self, pose, humans, mask, goal, selected, trajectory, lines, body=None):
-        """pose: planar [x, y, yaw]. body: the walking G1's full joint configuration, if any."""
+        """pose: planar [x, y, yaw]. body: robot configuration [position, quaternion, joints...] if
+        the robot is not upright on the floor (walking G1, quadrotor)."""
         mujoco, model, data = self.mujoco, self.model, self.data
         x, y, yaw = (float(value) for value in pose)
         if body is None:
-            data.qpos[self.root:self.root + 3] = [x, y, G1_ROOT_HEIGHT]
+            height = G1_ROOT_HEIGHT if self.cfg.robot_type == "humanoid" else 0.
+            data.qpos[self.root:self.root + 3] = [x, y, height]
             data.qpos[self.root + 3:self.root + 7] = [math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)]
         else:
             data.qpos[self.root:self.root + len(body)] = body
@@ -265,6 +306,11 @@ def prepare(env_cfg):
     _renderer(env_cfg)
 
 
+def mujoco_module():
+    import mujoco
+    return mujoco
+
+
 def frames_per_step(env_cfg):
     """Video frames per control step: one per tracker step for a walking body, otherwise 1."""
     if env_cfg.robot_sim is None:
@@ -275,17 +321,22 @@ def frames_per_step(env_cfg):
 
 def render_frame(env_cfg, state, status="", size=None, robot_traj=None, qp_viz=None, *, robot_type=None,
                  subframe=None, previous=None):
-    """Drop-in for render_jax_social_nav_frame: one recorded state -> one RGB frame.
+    """One recorded state (full robot state) -> one RGB frame; same arguments as the 2-D renderer.
 
     For a walking body, subframe=k draws tracker step k of the control step that led to
     `state`, with the pedestrians interpolated from the `previous` recorded state.
     """
     del size
-    pose = np.asarray(state.robot_state)[0, :3]
+    robot_state = np.asarray(state.robot_state)[0]
+    pose = np.asarray(env_cfg.robot.planar_pose(robot_state))
     step = float(np.asarray(state.step_count).reshape(-1)[0])
     humans = np.asarray(state.human_positions)[0]
     trajectory = pose[None, :2] if robot_traj is None else np.asarray(robot_traj)
     label, body = robot_type or env_cfg.robot_type, None
+    if env_cfg.robot_type == "quadrotor":  # [p(3), v(3), R(9), thrust]: drawn at its height and attitude
+        quat = np.zeros(4)
+        mujoco_module().mju_mat2Quat(quat, np.asarray(robot_state[6:15], np.float64))
+        body = np.concatenate([robot_state[:3], quat])
     if env_cfg.robot_sim is not None:
         label, body = f"{label} (walking G1)", np.asarray(state.sim.qpos)[0]
         if subframe is not None:

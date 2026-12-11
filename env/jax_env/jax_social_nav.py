@@ -365,9 +365,7 @@ class JaxSocialNav:
 
     def save_videos(self, video_dir, traces, records, env_cfg, hparams, module):
         from env.jax_env.jax_render import save_videos
-        planar_traces = [[{**frame, "snapshot": self.planar_state(env_cfg, frame["snapshot"])}
-                          for frame in trace] for trace in traces]
-        return save_videos(video_dir, planar_traces, records, env_cfg, hparams, module)
+        return save_videos(video_dir, traces, records, env_cfg, hparams, module)
 
     def _clip_robot_to_outer_bounds(self, cfg: JaxSocialNavConfig, state: JaxSocialNavState):
         outer_low, outer_high = outer_motion_bounds(cfg)
