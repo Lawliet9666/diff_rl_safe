@@ -7,8 +7,10 @@ reduced humanoid glides in a standing pose. G1 meshes are read from the folder o
 ``env.render.humanoid_model``; without them the walking G1 is a capsule skeleton and the
 reduced humanoid a simple figure. The quadrotor is drawn at its height and attitude as the
 Skydio X2 of MuJoCo Menagerie when ``env.render.quadrotor_model`` exists (display only: the
-physics stays the reduced model), otherwise as a simple X-frame. The other robots are a round
-mobile base (single and double integrator) and a wheeled base with a heading nose (unicycle).
+physics stays the reduced model), otherwise as a simple X-frame. The unicycle is drawn as PAL
+TIAGo (MuJoCo Menagerie, a differential-drive robot) in its home pose when
+``env.render.unicycle_model`` exists, otherwise as a wheeled base with a heading nose. The single
+and double integrator are a round mobile base.
 """
 import xml.etree.ElementTree as ElementTree
 import atexit
@@ -20,7 +22,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULTS = dict(width=960, height=720, inset=250, distance=9.0, azimuth=135.0, elevation=-32.0,
                 humanoid_model="data/assets/unitree_g1/g1.xml",
-                quadrotor_model="data/assets/skydio_x2/x2.xml")
+                quadrotor_model="data/assets/skydio_x2/x2.xml",
+                unicycle_model="data/assets/pal_tiago/tiago.xml")
 BANNER = 46
 PEDESTRIAN_HEIGHT = 1.7
 GREY, RED, BLUE, YELLOW = (.62, .64, .68, 1.), (.90, .12, .10, 1.), (.15, .42, .95, 1.), (.96, .80, .12, .85)
@@ -29,6 +32,9 @@ G1_ROOT_HEIGHT = 0.7837
 G1_POSE = {"hip_pitch_joint": -0.1, "knee_joint": 0.3, "ankle_pitch_joint": -0.2,
            "shoulder_pitch_joint": 0.2, "elbow_joint": 1.28,
            "left_shoulder_roll_joint": 0.2, "right_shoulder_roll_joint": -0.2}
+# TIAGo's home pose (Menagerie tiago_velocity.xml): torso lifted, arm tucked.
+TIAGO_POSE = {"torso_lift_joint": 0.15, "arm_1_joint": 0.20, "arm_2_joint": -1.34, "arm_3_joint": -0.20,
+              "arm_4_joint": 1.94, "arm_5_joint": -1.57, "arm_6_joint": 1.37, "arm_7_joint": 0.0}
 
 
 def _scene_xml(cfg, settings):
@@ -148,19 +154,21 @@ def _setting_path(settings, name):
 
 
 def _display_only(mujoco, model_path):
-    """An MJCF file as a display model: no options, motors, sensors or keyframes; files from its asset folder."""
+    """An MJCF file as a display model: no options, motors, sensors or keyframes; files from its asset folders."""
     root = ElementTree.parse(model_path).getroot()
     for name in ("option", "actuator", "sensor", "keyframe"):
         for element in root.findall(name):
             root.remove(element)
     compiler = root.find("compiler")
-    folder = model_path.parent / (compiler.attrib.pop("assetdir", "") if compiler is not None else "")
+    folders = {}
+    if compiler is not None:
+        asset_dir = compiler.attrib.pop("assetdir", "")
+        folders = {tag: model_path.parent / compiler.attrib.pop(f"{tag}dir", asset_dir) for tag in ("mesh", "texture")}
     files = {}
     for element in root.iter():
         if element.tag in ("mesh", "texture") and "file" in element.attrib:
-            name = Path(element.get("file")).name
-            files[name] = (folder / element.get("file")).read_bytes()
-            element.set("file", name)
+            name = element.get("file")
+            files[name] = (folders.get(element.tag, model_path.parent) / name).read_bytes()
     for joint in root.iter("freejoint"):
         joint.set("name", joint.get("name") or "root")
     return mujoco.MjSpec.from_string(ElementTree.tostring(root, encoding="unicode"), assets=files)
@@ -172,12 +180,13 @@ def build_scene(cfg, settings):
 
     spec = mujoco.MjSpec.from_string(_scene_xml(cfg, settings))
     model_path = _setting_path(settings, "humanoid_model")
-    quadrotor_path = _setting_path(settings, "quadrotor_model")
-    if cfg.robot_type == "quadrotor" and quadrotor_path is not None and quadrotor_path.is_file():
-        robot = _display_only(mujoco, quadrotor_path)
+    display_path = _setting_path(settings, {"quadrotor": "quadrotor_model", "unicycle": "unicycle_model"}.get(
+        cfg.robot_type, ""))
+    if display_path is not None and display_path.is_file():  # Skydio X2 (quadrotor), TIAGo (unicycle)
+        robot = _display_only(mujoco, display_path)
         root = next(joint.name for joint in robot.joints if joint.type == mujoco.mjtJoint.mjJNT_FREE)
         spec.attach(robot, frame=spec.worldbody.add_frame(), prefix="robot/")
-        return spec.compile(), f"robot/{root}", str(quadrotor_path)
+        return spec.compile(), f"robot/{root}", str(display_path)
     if cfg.robot_sim is not None:
         robot, description = _walking_g1(mujoco, model_path)
         root = next(joint.name for joint in robot.joints
@@ -217,7 +226,7 @@ class SceneRenderer:
         self.center_of_mass = self.model.body_ipos[self.model.jnt_bodyid[self.model.joint(self.root_joint).id]].copy()
         for index in range(self.model.njnt):
             name = self.model.joint(index).name
-            for suffix, angle in G1_POSE.items():
+            for suffix, angle in {**G1_POSE, **TIAGO_POSE}.items():
                 if name.startswith("robot/") and name.endswith(suffix):
                     self.data.qpos[self.model.joint(index).qposadr[0]] = angle
         count = int(cfg.num_humans)

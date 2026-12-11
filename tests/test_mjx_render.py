@@ -34,6 +34,28 @@ def test_scene_uses_the_g1_model_when_present():
 X2 = ROOT / "data" / "assets" / "skydio_x2" / "x2.xml"
 
 
+TIAGO = ROOT / "data" / "assets" / "pal_tiago" / "tiago.xml"
+
+
+@pytest.mark.skipif(not TIAGO.is_file(), reason="PAL TIAGo model not installed under data/assets")
+def test_unicycle_is_drawn_as_tiago_in_its_home_pose():
+    from env.mjx_env.mjx_render import SceneRenderer, build_scene, DEFAULTS
+
+    env_cfg = build_env("robot=unicycle", "env.humans.num_humans=6", "env=mujoco_social_nav",
+                        "env.render.width=480", "env.render.height=360")[3]
+    model, root, description = build_scene(env_cfg, {**DEFAULTS, **env_cfg.render})
+    assert description == str(TIAGO) and model.nmesh > 10 and model.nu == 0     # display only
+    try:
+        renderer = SceneRenderer(env_cfg)
+    except Exception as error:  # noqa: BLE001  (no offscreen OpenGL context on this machine)
+        pytest.skip(f"no offscreen OpenGL context: {error}")
+    try:
+        torso = renderer.model.joint("robot/torso_lift_joint").qposadr[0]
+        assert renderer.data.qpos[torso] == pytest.approx(0.15)
+    finally:
+        renderer.close()
+
+
 @pytest.mark.skipif(not X2.is_file(), reason="Skydio X2 model not installed under data/assets")
 def test_quadrotor_is_drawn_as_the_skydio_x2_at_its_centre_of_mass():
     from env.mjx_env.mjx_render import SceneRenderer
@@ -69,7 +91,7 @@ def test_each_robot_has_its_own_body(robot_type, description):
     from env.mjx_env.mjx_render import DEFAULTS, build_scene
 
     env_cfg = build_env(f"robot={robot_type}", "env.humans.num_humans=6", "env=mujoco_social_nav",
-                        "env.render.quadrotor_model=missing/x2.xml")[3]
+                        "env.render.quadrotor_model=missing/x2.xml", "env.render.unicycle_model=missing/tiago.xml")[3]
     model, root, found = build_scene(env_cfg, {**DEFAULTS, **env_cfg.render})
     assert found == description and model.joint(root).type[0] == mujoco.mjtJoint.mjJNT_FREE
 

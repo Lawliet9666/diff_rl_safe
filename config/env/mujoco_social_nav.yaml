@@ -25,3 +25,6 @@ render:
   # Optional Skydio X2 MJCF (MuJoCo Menagerie) drawn for the quadrotor; display only, the physics
   # stays the reduced model. A simple X-frame is drawn when the file is missing.
   quadrotor_model: data/assets/skydio_x2/x2.xml
+  # Optional PAL TIAGo MJCF (MuJoCo Menagerie, differential drive) drawn for the unicycle; display
+  # only. A simple wheeled base is drawn when the file is missing.
+  unicycle_model: data/assets/pal_tiago/tiago.xml

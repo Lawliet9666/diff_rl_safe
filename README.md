@@ -59,6 +59,7 @@ DIFFRL_ENV=diffrl_mjx bash scripts/run_local.sh ppo humanoid --device cpu env=mu
 | `env.simulation.humanoid_body` | `g1` | Body of `robot=humanoid` in MuJoCo. `g1`: a walking Unitree G1 that follows the reduced model through a frozen velocity tracker. `reduced`: the reduced model itself, identical to the analytic environment. |
 | `env.simulation.physics_dt` | `null` | Reduced bodies only: upper bound on the MuJoCo timestep [s]. `null` uses `robot.max_integration_dt`, which reproduces the analytic model; `env.dt` stays the control period. |
 | `env.render.width`, `env.render.height` | `960`, `720` | Size of MuJoCo videos written by `--visualize`. |
+| `env.render.unicycle_model` | `data/assets/pal_tiago/tiago.xml` | PAL TIAGo MJCF drawn for the unicycle (display only); a simple wheeled base is drawn if the file is missing. |
 | `env.render.quadrotor_model` | `data/assets/skydio_x2/x2.xml` | Skydio X2 MJCF drawn for the quadrotor (display only); a simple X-frame is drawn if the file is missing. |
 | `env.render.humanoid_model` | `data/assets/unitree_g1/g1.xml` | Unitree G1 MJCF. Its mesh folder is used to draw the walking G1 (a capsule skeleton is drawn without it); the reduced humanoid is drawn with this model (or a simple figure). |
 | `DIFFRL_ENV` | `diffrl` | Micromamba environment used by the launcher. |
@@ -82,19 +83,23 @@ MuJoCo runs are saved under `outputs/mujoco_social_nav/runs/` with `-mjx` in the
 and `eval` reloads them without extra flags.
 
 With `--visualize`, MuJoCo runs are rendered by MuJoCo as a 3-D replay with a top-down inset
-(headless through EGL on Linux); the analytic environment keeps the 2-D plot. The single and
-double integrator are drawn as a round base, the unicycle as a wheeled base with a heading nose,
-and the quadrotor at its simulated height and attitude as the Skydio X2 of MuJoCo Menagerie
-(display only; the physics stays the reduced model) or, without that model, as a simple X-frame.
-The G1 meshes and the Skydio X2 are not shipped with the repository: copy a Unitree G1 MJCF
-together with its `assets/` folder to `data/assets/unitree_g1/`, and fetch the Skydio X2
-(Apache-2.0) with
+(headless through EGL on Linux); the analytic environment keeps the 2-D plot. Robots are drawn
+from MuJoCo Menagerie models where available, for display only (the physics stays the reduced
+model): the unicycle as PAL TIAGo, a differential-drive robot, in its home pose; the quadrotor as
+the Skydio X2 at its simulated height and attitude. Without those files the unicycle is a wheeled
+base with a heading nose and the quadrotor a simple X-frame. The single and double integrator
+are a round base. The G1 meshes, TIAGo and the Skydio X2 are not shipped with the repository:
+copy a Unitree G1 MJCF together with its `assets/` folder to `data/assets/unitree_g1/`, and fetch
+TIAGo and the Skydio X2 (both Apache-2.0, pinned Menagerie commit) with
 
 ```bash
-mkdir -p data/assets/skydio_x2/assets
-base=https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/526cc497b73413ecd990200b926be9357c6e6b26/skydio_x2
-for f in x2.xml LICENSE assets/X2_lowpoly.obj assets/X2_lowpoly_texture_SpinningProps_1024.png; do
-  curl -sSfL "$base/$f" -o "data/assets/skydio_x2/$f"
+sha=526cc497b73413ecd990200b926be9357c6e6b26
+for robot in skydio_x2 pal_tiago; do
+  gh api "repos/google-deepmind/mujoco_menagerie/git/trees/$sha?recursive=1" --jq '.tree[] | select(.type=="blob") | .path' \
+    | grep -E "^$robot/((x2|tiago)\.xml|LICENSE|assets/.*)$" | while read -r path; do
+      mkdir -p "data/assets/$(dirname "$path")"
+      curl -sSfL "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/$sha/$path" -o "data/assets/$path"
+    done
 done
 ```
 
@@ -282,6 +287,21 @@ MuJoCo MJX:                      Skydio X2 rigid body (mass, inertia, rotor forc
 - Expected gap to the reduced model: short lags in body rate and thrust, and saturation of
   single rotors. As with the G1, the intended use is training on the reduced model and
   evaluating on the X2 (`env=mujoco_social_nav` in evaluation).
+
+**Unicycle on a real body: TIAGo with driven wheels.** TIAGo's base is a differential drive, so
+its kinematics are the unicycle model exactly; only the inner controller and the physics change.
+
+```
+policy / CBF-QP:          action [v, ω]                                  (unchanged)
+wheel-speed mapping:      ω_R,L = (v ± ω W/2) / r                         (W ≈ 0.40 m wheel track)
+MuJoCo MJX:               TIAGo base with wheel velocity actuators, casters, wheel–floor friction
+```
+
+- Menagerie's TIAGo moves its base through a free joint and has no wheel actuators; they, the
+  wheel radius and motor limits have to be added. Expected gaps to the reduced model: wheel
+  slip, motor saturation and acceleration limits. TIAGo's real top speed (about 1 m/s) is below
+  the unicycle's `v_max` of 1.2 m/s.
+- Intended use as for the G1: train on the reduced model, evaluate on TIAGo.
 
 ## Project Structure
 

@@ -43,7 +43,7 @@ def test_environment_name_selects_mujoco_and_keeps_the_task():
     assert "backend" not in mujoco
     assert (analytic.pop("scenario"), mujoco.pop("scenario")) == ("crowd_dyn_var_num_env", "mujoco_social_nav")
     assert mujoco.pop("simulation") == {"humanoid_body": "reduced", "physics_dt": None}
-    assert set(mujoco.pop("render")) == {"width", "height", "humanoid_model", "quadrotor_model"}
+    assert set(mujoco.pop("render")) == {"width", "height", "humanoid_model", "quadrotor_model", "unicycle_model"}
     assert mujoco == analytic
 
 
